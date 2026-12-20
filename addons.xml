@@ -24,9 +24,9 @@
 <addon id="repository.refract" name="Refract Sync Repository" version="1.0.0" provider-name="Silas Cookie">
   <extension point="xbmc.addon.repository" name="Refract Sync Repository">
     <dir>
-      <info compressed="false">https://raw.githubusercontent.com/Silas-san/kodi-refract-/main/addons.xml</info>
-      <checksum>https://raw.githubusercontent.com/Silas-san/kodi-refract-/main/addons.xml.md5</checksum>
-      <datadir zip="true">https://raw.githubusercontent.com/Silas-san/kodi-refract-/main/zips/</datadir>
+      <info compressed="false">https://raw.githubusercontent.com/Silas-san/Refract-Sync-/main/addons.xml</info>
+      <checksum>https://raw.githubusercontent.com/Silas-san/Refract-Sync-/main/addons.xml.md5</checksum>
+      <datadir zip="true">https://raw.githubusercontent.com/Silas-san/Refract-Sync-/main/zips/</datadir>
     </dir>
   </extension>
   <extension point="xbmc.addon.metadata">
