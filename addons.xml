@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <addons>
-<addon id="plugin.video.refract" name="Refract Sync" version="1.1.24" provider-name="Silas Cookie">
+<addon id="plugin.video.refract" name="Refract Sync" version="1.1.25" provider-name="Silas Cookie">
   <requires>
     <import addon="xbmc.python" version="3.0.0"/>
   </requires>
