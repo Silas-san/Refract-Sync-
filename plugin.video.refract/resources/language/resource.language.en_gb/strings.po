@@ -1,0 +1,92 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: de_DE\n"
+
+msgctxt "#30001"
+msgid "Refract API-Key (rfk_...)"
+msgstr "Refract API-Key (rfk_...)"
+
+msgctxt "#30002"
+msgid "Hours between automatic syncs"
+msgstr "Stunden zwischen automatischen Synchronisierungen"
+
+msgctxt "#30003"
+msgid "Pull watched status (Refract to Kodi)"
+msgstr "Gesehen-Status übernehmen (Refract -> Kodi)"
+
+msgctxt "#30004"
+msgid "Also unmark episodes in Kodi"
+msgstr "Episoden auch auf „nicht gesehen“ zurücksetzen"
+
+msgctxt "#30005"
+msgid "Scrobble finished plays to Refract"
+msgstr "Beendete Wiedergaben an Refract melden (Kodi -> Refract)"
+
+msgctxt "#30006"
+msgid "Play via TMDB Helper"
+msgstr "Wiedergabe über TMDB Helper starten"
+
+msgctxt "#30007"
+msgid "Hide fully watched items in lists"
+msgstr "Vollständig Gesehenes in Listen ausblenden"
+
+msgctxt "#30008"
+msgid "Force full sync now"
+msgstr "Komplett-Sync jetzt erzwingen"
+
+msgctxt "#30009"
+msgid "Scrobble threshold (percent)"
+msgstr "Als gesehen werten ab Wiedergabeanteil"
+
+msgctxt "#30010"
+msgid "Account"
+msgstr "Konto"
+
+msgctxt "#30011"
+msgid "Default player in TMDB Helper (e.g. aniworld.json)"
+msgstr "Standard-Player im TMDB Helper (z. B. aniworld.json)"
+
+msgctxt "#30012"
+msgid "Also scrobble rewatches"
+msgstr "Erneutes Ansehen (Rewatches) auch melden"
+
+msgctxt "#30013"
+msgid "Use absolute episode numbers for anime"
+msgstr "Absolute Episodennummern für lange Anime nutzen"
+
+msgctxt "#30020"
+msgid "Synchronization"
+msgstr "Synchronisierung"
+
+msgctxt "#30014"
+msgid "Split movies into subfolders (Regular / Anime)"
+msgstr "Filme in Unterordner aufteilen (Normale Filme / Anime)"
+
+msgctxt "#30015"
+msgid "Season list: also show titles I already have (marked)"
+msgstr "Season list: also show titles I already have (marked)"
+
+msgctxt "#30016"
+msgid "AniSearch: show hint when a German dub exists"
+msgstr "AniSearch: show [DUB?] hint when a German dub exists"
+
+msgctxt "#30017"
+msgid "AniSearch contact (e-mail, optional)"
+msgstr "AniSearch contact (e-mail, optional, sent in the User-Agent)"
+
+msgctxt "#30018"
+msgid "Anime2You: search targeted dub news for [DUB?] titles"
+msgstr "Anime2You: search targeted dub news for [DUB?] titles"
+
+msgctxt "#30019"
+msgid "Season: automatically add confirmed DUB/SUB titles to my Refract list"
+msgstr "Season: automatically add confirmed DUB/SUB titles to my Refract list"
+
+msgctxt "#30021"
+msgid "Enter API key with your phone (QR code)"
+msgstr "Enter API key with your phone (QR code)"
+
+msgctxt "#30022"
+msgid "TMDB API key (free at themoviedb.org)"
+msgstr "TMDB API key (free at themoviedb.org)"

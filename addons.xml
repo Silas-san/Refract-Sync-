@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<addons>
+<addon id="plugin.video.refract" name="Refract Sync" version="1.1.0" provider-name="Silas Cookie">
+  <requires>
+    <import addon="xbmc.python" version="3.0.0"/>
+  </requires>
+  <extension point="xbmc.python.pluginsource" library="main.py">
+    <provides>video</provides>
+  </extension>
+  <extension point="xbmc.service" library="service.py"/>
+  <extension point="xbmc.addon.metadata">
+    <summary lang="de_DE">Refract: Listen, Merkliste und Gesehen-Status in Kodi</summary>
+    <description lang="de_DE">Zeigt Merkliste, Listen, Bibliotheks-Status und Up Next aus Refract, gleicht den Episoden-Gesehen-Status mit der lokalen Kodi-Bibliothek ab und meldet beendete Wiedergaben an Refract.</description>
+    <platform>all</platform>
+    <license>MIT</license>
+    <source>https://getrefract.app</source>
+    <news>v1.1.0 – Neu: API-Key per Handy-QR-Code eingeben; TMDB-Key steht jetzt in den Einstellungen statt im Code. v1.0.9 – Fix: Season-Suche ohne Staffel-Zusätze (fast alle Folgestaffeln fanden vorher keinen TMDB-Treffer). v1.0.8 – Zuordnung erkennt lange Untertitel/Teiltitel; Log nennt Grund pro nicht zugeordnetem Titel. v1.0.7 – Fix: Titel-Zuordnung sucht jetzt auf Englisch (vorher fast alle unzugeordnet). v1.0.6 – Fix: mehrere Staffeln derselben Serie (z. B. Dandadan S2+S3) werden alle gelistet; unzugeordnete Titel mit Cover und Ausblenden; Log-Zusammenfassung pro Abgleich. v1.0.5 – AniSearch-Hinweis [DUB?] + gezielte Anime2You-Suche (von dir). v1.0.4 – Fix: Titel auf Refract-Listen/Merkliste setzen (richtige API-Endpunkte). Season-Titel per Menü oder automatisch auf GER-DUB/GER-SUB. v1.0.3 – Neu: Kodi → Refract übertragen (gesehene Episoden/Filme, mit Vorschau, fortsetzbar). v1.0.2: ganze Season mit Markierung, bessere Zuordnung, DUB/SUB automatisch aktuell</news>
+    <assets>
+      <icon>icon.png</icon>
+      <fanart>fanart.jpg</fanart>
+    </assets>
+  </extension>
+</addon>
+<addon id="repository.refract" name="Refract Sync Repository" version="1.0.0" provider-name="Silas Cookie">
+  <extension point="xbmc.addon.repository" name="Refract Sync Repository">
+    <dir>
+      <info compressed="false">https://raw.githubusercontent.com/DEIN-GITHUB-NAME/kodi-refract/main/addons.xml</info>
+      <checksum>https://raw.githubusercontent.com/DEIN-GITHUB-NAME/kodi-refract/main/addons.xml.md5</checksum>
+      <datadir zip="true">https://raw.githubusercontent.com/DEIN-GITHUB-NAME/kodi-refract/main/zips/</datadir>
+    </dir>
+  </extension>
+  <extension point="xbmc.addon.metadata">
+    <summary lang="de_DE">Repository für Refract Sync</summary>
+    <description lang="de_DE">Hält das Add-on Refract Sync auf allen Geräten automatisch aktuell.</description>
+    <platform>all</platform>
+    <license>MIT</license>
+    <assets>
+      <icon>icon.png</icon>
+    </assets>
+  </extension>
+</addon>
+</addons>

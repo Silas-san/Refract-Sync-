@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<addon id="repository.refract" name="Refract Sync Repository" version="1.0.0" provider-name="Silas Cookie">
+  <extension point="xbmc.addon.repository" name="Refract Sync Repository">
+    <dir>
+      <info compressed="false">https://raw.githubusercontent.com/{user}/{repo}/{branch}/addons.xml</info>
+      <checksum>https://raw.githubusercontent.com/{user}/{repo}/{branch}/addons.xml.md5</checksum>
+      <datadir zip="true">https://raw.githubusercontent.com/{user}/{repo}/{branch}/zips/</datadir>
+    </dir>
+  </extension>
+  <extension point="xbmc.addon.metadata">
+    <summary lang="de_DE">Repository für Refract Sync</summary>
+    <description lang="de_DE">Hält das Add-on Refract Sync auf allen Geräten automatisch aktuell.</description>
+    <platform>all</platform>
+    <license>MIT</license>
+    <assets>
+      <icon>icon.png</icon>
+    </assets>
+  </extension>
+</addon>
