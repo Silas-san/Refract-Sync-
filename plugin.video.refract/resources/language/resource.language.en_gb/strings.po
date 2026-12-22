@@ -90,3 +90,64 @@ msgstr "Enter API key with your phone (QR code)"
 msgctxt "#30022"
 msgid "TMDB API key (free at themoviedb.org)"
 msgstr "TMDB API key (free at themoviedb.org)"
+
+msgctxt "#30023"
+msgid "Keep genre lists on Refract up to date automatically (sort new titles)"
+msgstr "Keep genre lists on Refract up to date automatically (sort new titles)"
+
+msgctxt "#30024"
+msgid "Genre lists, movies/other: name prefix (empty = none)"
+msgstr "Genre lists, movies/other: name prefix (empty = none)"
+
+msgctxt "#30025"
+msgid "Genre lists: use only the first genre per title"
+msgstr "Genre lists: use only the first genre per title"
+
+msgctxt "#30026"
+msgid "Genre lists for anime: which ones (comma-separated, empty = all), e.g. Isekai, Drama"
+msgstr "Genre lists for anime: which ones (comma-separated, empty = all), e.g. Isekai, Drama"
+
+msgctxt "#30027"
+msgid "Genre lists for movies/other series: which ones (empty = all genres)"
+msgstr "Genre lists for movies/other series: which ones (empty = all genres)"
+
+msgctxt "#30028"
+msgid "Genre lists for anime: name prefix (e.g. 'Anime ')"
+msgstr "Genre lists for anime: name prefix (e.g. 'Anime ')"
+
+msgctxt "#30029"
+msgid "Movies/other series: only the first genre per title"
+msgstr "Movies/other series: only the first genre per title"
+
+msgctxt "#30030"
+msgid "Genre lists: name of the list for anime movies, genres get it as prefix (empty = none)"
+msgstr "Genre lists: name of the list for anime movies, genres get it as prefix (empty = none)"
+
+msgctxt "#30031"
+msgid "Anime features (new seasons, dub/sub check)"
+msgstr "Anime features (new seasons, dub/sub check)"
+
+msgctxt "#30032"
+msgid "AniSearch: check the GER-SUB list for new German dubs"
+msgstr "AniSearch: check the GER-SUB list for new German dubs"
+
+msgctxt "#30040"
+msgid "Refract: add to watchlist"
+msgstr "[COLOR lime][B]Refract[/B][/COLOR] » Add to watchlist"
+
+msgctxt "#30041"
+msgid "Refract: add to list"
+msgstr "[COLOR gold][B]Refract[/B][/COLOR] » Add to list…"
+
+msgctxt "#30042"
+msgid "Sort lists by"
+msgstr "Sort lists by"
+
+msgctxt "#30043"
+msgid "Recently added"
+msgstr "Recently added"
+
+msgctxt "#30044"
+msgid "Title A-Z"
+msgstr "Title A-Z"
+

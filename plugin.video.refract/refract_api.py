@@ -346,6 +346,25 @@ class RefractAPI:
             raise
         return True
 
+    def create_list(self, name, description=None, visibility="private"):
+        """Legt eine normale Liste an: POST /lists. Gibt die Listen-Id zurueck (bei Namensdoppel die vorhandene)."""
+        # zufaellig: ein fester Schluessel liefert nach dem Loeschen der Liste die alte (tote) Id erneut
+        headers = {"Idempotency-Key": str(uuid.uuid4())}
+        body = {"name": name, "visibility": visibility}
+        if description:
+            body["description"] = description
+        try:
+            data = self._request("POST", "/lists", body=body, extra_headers=headers) or {}
+        except RefractError as err:
+            if err.status == 409:           # duplicate_list_name: existiert schon -> Id suchen
+                for lst in self.lists():
+                    if (lst.get("name") or "").strip().lower() == name.strip().lower():
+                        return (lst.get("ids") or {}).get("refract") or lst.get("id")
+            raise
+        if isinstance(data.get("data"), dict):
+            data = data["data"]
+        return (data.get("ids") or {}).get("refract") or data.get("id")
+
     def search(self, query, title_type=None):
         """Sucht einen Titel auf Refract nach Namen."""
         params = {"q": query, "limit": 5}

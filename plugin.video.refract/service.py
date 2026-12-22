@@ -14,11 +14,12 @@ from xbmcvfs import translatePath
 
 from refract_api import RefractAPI, RefractError
 from sync_engine import IDMap, SyncEngine, log, rpc
+import secrets_store
 
 ADDON = xbmcaddon.Addon()
 
 def _api():
-    key = xbmcaddon.Addon().getSettingString("api_key").strip()   # frisch lesen (z. B. nach QR-Eingabe)
+    key = secrets_store.get("api_key")   # frisch lesen (z. B. nach QR-Eingabe)
     if not key:
         return None
     return RefractAPI(key, log, max_wait=120)
@@ -30,6 +31,10 @@ def _run_pull():
     engine = SyncEngine(api, ADDON, log)
     engine.run_incremental(notify=False, unmark=ADDON.getSettingBool("pull_unmark"))
     log("Automatischer Sync abgeschlossen")
+
+class _SkipAnime(Exception):
+    pass
+
 
 class RefractService(xbmc.Monitor):
     def __init__(self):
@@ -63,7 +68,9 @@ class RefractService(xbmc.Monitor):
         """Erkennt den laufenden Titel und verfolgt den Fortschritt (eigener Thread)."""
         info = self._playing_item(data)
         if not info:
+            log("Scrobble: laufender Titel nicht erkannt (keine TMDB-ID von Kodi/TMDb Helper) - wird nicht eingetragen")
             return
+        log("Scrobble: verfolge %s (%s)" % (info.get("label"), info.get("kind")))
         with self._lock:
             if session != self._session:   # inzwischen gestoppt oder neuer Titel gestartet
                 return
@@ -125,15 +132,18 @@ class RefractService(xbmc.Monitor):
                                                 episode.get("episode") or 0),
                 }
 
-            # 2. Fall: Stream ueber TMDb Helper / Addon (keine lokale DB-ID)
+            # 2. Fall: Stream ueber TMDb Helper / xVAULT / anderes Addon (keine lokale DB-ID)
             xbmc.sleep(1500)
+            by_url = self._item_from_play_url()
+            if by_url:
+                return by_url
             win = xbmcgui.Window(10000)
             tmdb_id = (
                 xbmc.getInfoLabel("VideoPlayer.UniqueID(tmdb)")
                 or win.getProperty("TMDbHelper.Player.TMDb_ID")
             ).strip()
             if not tmdb_id:
-                return None
+                return self._item_from_infolabels(win)
 
             season_str = (
                 xbmc.getInfoLabel("VideoPlayer.Season")
@@ -172,20 +182,126 @@ class RefractService(xbmc.Monitor):
             log("Scrobble-Vorbereitung fehlgeschlagen: %s" % error)
             return None
 
+    def _item_from_infolabels(self, win):
+        """Letzter Weg: Der Player spielt nur eine fertige Stream-Adresse (CDN) ohne IDs. Dann nehmen wir
+        IMDb-Nummer oder Titel+Jahr/Staffel/Folge aus den Player-Infos und suchen die TMDB-Id."""
+        def lab(name):
+            try:
+                return (xbmc.getInfoLabel(name) or "").strip()
+            except Exception:
+                return ""
+        title = lab("VideoPlayer.TVShowTitle") or lab("VideoPlayer.Title")
+        orig = lab("VideoPlayer.OriginalTitle")
+        year = lab("VideoPlayer.Year")
+        imdb = lab("VideoPlayer.IMDBNumber") or lab("VideoPlayer.UniqueID(imdb)")
+        season, ep = lab("VideoPlayer.Season"), lab("VideoPlayer.Episode")
+        mtype = lab("VideoPlayer.Content") or lab("VideoPlayer.DBType")
+        try:
+            tag = xbmc.Player().getVideoInfoTag()
+            title = title or (tag.getTVShowTitle() or tag.getTitle() or "")
+            year = year or (str(tag.getYear() or "") if tag.getYear() else "")
+            imdb = imdb or (tag.getIMDBNumber() or "")
+            tid = tag.getUniqueID("tmdb") if hasattr(tag, "getUniqueID") else ""
+            if tid and str(tid).isdigit():
+                imdb = imdb  # TMDB-Id direkt aus dem Tag
+                if season.isdigit() and ep.isdigit():
+                    return {"kind": "episode", "tmdb": str(tid), "tvdb": None, "season": int(season),
+                            "number": int(ep), "playcount": 0, "label": "%s S%02dE%02d" % (title or "Serie", int(season), int(ep))}
+                return {"kind": "movie", "tmdb": str(tid), "imdb": imdb or None, "playcount": 0, "label": title or "Film"}
+        except Exception:
+            pass
+        import re
+        # Hoster haengen Werbung/Jahr an den Titel ("The Nun II (2023) | vide0.net @ ...") -> bereinigen
+        title = re.sub(r"\s*\(\d{4}\)\s*$", "", title.split("|")[0].strip()).strip()
+        if orig:
+            title = orig if not title or title.lower().startswith(orig.lower()) else title
+        log("Scrobble: Player-Infos: Titel=%r Original=%r Jahr=%r IMDb=%r Staffel=%r Folge=%r Typ=%r"
+            % (title, orig, year, imdb, season, ep, mtype))
+        is_ep = season.isdigit() and ep.isdigit() and int(ep) > 0
+        if not is_ep and imdb.startswith("tt"):
+            return {"kind": "movie", "tmdb": None, "imdb": imdb, "playcount": 0, "label": title or "Film"}
+        if not (title or orig):
+            return None
+        try:
+            import urllib.parse
+            import main as refract_main
+            kind = "tv" if is_ep else "movie"
+            names = set(self._norm_name(n) for n in (title, orig) if n)
+            hits = []
+            for q in [n for n in (title, orig) if n]:
+                path = "search/%s?query=%s" % (kind, urllib.parse.quote(q))
+                if year.isdigit() and not is_ep:
+                    path += "&year=" + year
+                for r in (refract_main.fetch_tmdb_json(path).get("results") or [])[:8]:
+                    nm = set(self._norm_name(r.get(k) or "") for k in ("title", "original_title", "name", "original_name"))
+                    if names & nm and r.get("id") not in [h.get("id") for h in hits]:
+                        hits.append(r)
+                if hits:
+                    break
+            if len(hits) != 1:
+                log("Scrobble: Titelsuche nicht eindeutig (%d Treffer fuer %r) - wird nicht eingetragen" % (len(hits), title))
+                return None
+            tid = str(hits[0]["id"])
+            if is_ep:
+                return {"kind": "episode", "tmdb": tid, "tvdb": None, "season": int(season), "number": int(ep),
+                        "playcount": 0, "label": "%s S%02dE%02d" % (title, int(season), int(ep))}
+            return {"kind": "movie", "tmdb": tid, "imdb": None, "playcount": 0, "label": title or orig}
+        except Exception as error:
+            log("Scrobble: Titelsuche fehlgeschlagen: %s" % error)
+            return None
+
+    @staticmethod
+    def _norm_name(text):
+        import re
+        return re.sub(r"[^0-9a-z\u00c0-\uffff]+", "", (text or "").lower())
+
+    @staticmethod
+    def _item_from_play_url():
+        """Liest TMDB-Id, Staffel und Folge aus der Abspiel-Adresse des Addons (z. B. xVAULT/TMDb Helper):
+        plugin://...?mediatype=tvshow&tmdb_id=299144&season=1&episode=20"""
+        try:
+            import urllib.parse
+            url = xbmc.Player().getPlayingFile() or ""
+        except Exception:
+            return None
+        if "?" not in url:
+            return None
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(url.split("?", 1)[1]).items() if v}
+        tmdb = (q.get("tmdb_id") or q.get("tmdb") or "").strip()
+        if not tmdb.isdigit():
+            return None
+        title = q.get("title") or q.get("tvshowtitle") or xbmc.getInfoLabel("VideoPlayer.Title") or "?"
+        season, ep = (q.get("season") or "").strip(), (q.get("episode") or "").strip()
+        mtype = (q.get("mediatype") or q.get("type") or "").lower()
+        if season.isdigit() and ep.isdigit() and mtype not in ("movie", "film"):
+            return {"kind": "episode", "tmdb": tmdb, "tvdb": None, "season": int(season),
+                    "number": int(ep), "playcount": 0,
+                    "label": "%s S%02dE%02d" % (title, int(season), int(ep))}
+        if mtype in ("movie", "film") or not (season or ep):
+            imdb = (q.get("imdb_id") or q.get("imdb") or "").strip() or None
+            return {"kind": "movie", "tmdb": tmdb, "imdb": imdb, "playcount": 0, "label": title}
+        return None
+
     def _scrobble(self, info, stop_data):
         try:
             if not ADDON.getSettingBool("scrobble_enabled"):
+                log("Scrobble: aus (Einstellung 'Automatisch als gesehen markieren' ist deaktiviert)")
                 return
             payload = json.loads(stop_data) if isinstance(stop_data, str) else (stop_data or {})
             min_pct = ADDON.getSettingInt("scrobble_percent") or 85
             reached = info.get("max_pct", 0) >= min_pct
             if not payload.get("end") and not reached:
+                log("Scrobble: %s nicht eingetragen - nur %d%% gesehen (Schwelle %d%%)"
+                    % (info.get("label"), int(info.get("max_pct", 0)), min_pct))
                 return
             if (info.get("playcount") or 0) > 0 and not ADDON.getSettingBool("scrobble_rewatches"):
+                log("Scrobble: %s uebersprungen - schon gesehen (Wiederholungen aus)" % info.get("label"))
                 return
             api = _api()
             if not api:
+                log("Scrobble: kein API-Key")
                 return
+            log("Scrobble: trage %s bei Refract ein" % info.get("label"))
             if info.get("kind") == "movie":
                 self._scrobble_movie(api, info)
             else:
@@ -285,6 +401,7 @@ class RefractService(xbmc.Monitor):
         next_sync = time.time() + 60
         next_news = time.time() + 120
         next_watched = time.time() + 90
+        next_genre = time.time() + 300
         while not self.abortRequested():
             if ADDON.getSettingBool("pull_enabled") and time.time() >= next_sync:
                 next_sync = time.time() + interval_hours * 3600
@@ -303,12 +420,28 @@ class RefractService(xbmc.Monitor):
             if time.time() >= next_news:
                 next_news = time.time() + 12 * 3600
                 try:
+                    if not ADDON.getSettingBool("anime_features"):
+                        raise _SkipAnime()
                     import main as refract_main
                     refract_main._sync_season_background()
                     log("Season-/News-Abgleich im Hintergrund fertig")
+                except _SkipAnime:
+                    pass
                 except Exception:
                     # Nicht mehr verschlucken: sonst faellt ein kaputter Import nie auf
                     log("Season-/News-Abgleich fehlgeschlagen:\n%s" % traceback.format_exc())
+            if time.time() >= next_genre:
+                next_genre = time.time() + 3 * 3600
+                if ADDON.getSettingBool("genre_sort_auto"):
+                    try:
+                        import main as refract_main
+                        api = _api()
+                        if api:
+                            api.max_wait = 120
+                            refract_main.run_genre_sort(api, max_lookups=200, max_adds=120,
+                                                        cancelled_fn=self.abortRequested)
+                    except Exception:
+                        log("Genre-Sortierung fehlgeschlagen:\n%s" % traceback.format_exc())
             self.waitForAbort(30)
 
 

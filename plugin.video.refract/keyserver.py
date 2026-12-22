@@ -31,26 +31,49 @@ DONE = """<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name=
 <body><h1>%s</h1><p>%s</p></body></html>"""
 
 
-def local_ip(fallback=None):
-    """IP im Heimnetz (ohne dass ein Paket gesendet wird)."""
-    if fallback and fallback not in ("", "127.0.0.1", "0.0.0.0"):
-        return fallback
+def _is_private(ip):
+    p = ip.split(".")
+    try:
+        a, b = int(p[0]), int(p[1])
+    except Exception:
+        return False
+    return a == 10 or (a == 192 and b == 168) or (a == 172 and 16 <= b <= 31)
+
+
+def local_ips(extra=None):
+    """Moegliche Heimnetz-IPs. Zuerst die der Standardroute (das ist meist das richtige WLAN/LAN),
+    danach weitere private Adressen (z. B. wenn ein virtueller Adapter vorne liegt)."""
+    found = []
+
+    def add(ip):
+        if ip and ip not in found and ip != "127.0.0.1" and not ip.startswith("169.254.") and _is_private(ip):
+            found.append(ip)
+
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         s.connect(("10.255.255.255", 1))
-        return s.getsockname()[0]
+        add(s.getsockname()[0])
     except Exception:
-        return "127.0.0.1"
+        pass
     finally:
         s.close()
+    for e in (extra or []):
+        add(e)
+    try:
+        for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
+            add(ip)
+    except Exception:
+        pass
+    return found or ["127.0.0.1"]
 
 
 class KeyServer:
-    def __init__(self, on_key, host_ip=None, validate=None):
+    def __init__(self, on_key, host_ip=None, validate=None, port=8765):
         self.token = secrets.token_urlsafe(9)
         self.on_key = on_key
         self.validate = validate or (lambda k: len(k) >= 8)
-        self.ip = local_ip(host_ip)
+        self.ips = local_ips([host_ip] if host_ip else None)
+        self.ip = self.ips[0]
         self.received = threading.Event()
         outer = self
 
@@ -67,6 +90,14 @@ class KeyServer:
                 self.end_headers()
                 self.wfile.write(data)
 
+            def _deny(self):
+                if outer.received.is_set():
+                    self._send(403, DONE % ("Schon gespeichert", "Über diesen Link wurde bereits ein Key gesendet."))
+                else:
+                    self._send(403, DONE % ("Alter Link",
+                               "Dieser Link gehört zu einer früheren Eingabe (bei jedem Start entsteht ein neuer Code). "
+                               "Bitte den QR-Code, der jetzt in Kodi angezeigt wird, neu scannen und nicht den Browser-Verlauf benutzen."))
+
             def _token_ok(self):
                 return parse_qs(urlparse(self.path).query).get("t", [""])[0] == outer.token
 
@@ -74,11 +105,11 @@ class KeyServer:
                 if urlparse(self.path).path == "/" and self._token_ok() and not outer.received.is_set():
                     self._send(200, PAGE % {"token": html.escape(outer.token)})
                 else:
-                    self._send(403, DONE % ("Nicht erlaubt", "Der Link ist abgelaufen oder ungültig."))
+                    self._deny()
 
             def do_POST(self):
                 if urlparse(self.path).path != "/save" or not self._token_ok() or outer.received.is_set():
-                    return self._send(403, DONE % ("Nicht erlaubt", "Der Link ist abgelaufen oder ungültig."))
+                    return self._deny()
                 n = min(int(self.headers.get("Content-Length") or 0), 4096)
                 form = parse_qs(self.rfile.read(n).decode("utf-8", "replace"))
                 key = "".join((form.get("key", [""])[0]).split())
@@ -89,9 +120,14 @@ class KeyServer:
                 outer.received.set()
                 self._send(200, DONE % ("Fertig ✔", "Der Key ist in Kodi gespeichert. Du kannst dieses Fenster schließen."))
 
-        self.httpd = HTTPServer((self.ip if self.ip != "127.0.0.1" else "127.0.0.1", 0), Handler)
+        # An allen Adaptern lauschen (nicht nur an einer IP), feste Portnummer wenn frei (einfacher fuer die Firewall)
+        try:
+            self.httpd = HTTPServer(("0.0.0.0", port), Handler)
+        except OSError:
+            self.httpd = HTTPServer(("0.0.0.0", 0), Handler)
         self.port = self.httpd.server_address[1]
         self.url = "http://%s:%d/?t=%s" % (self.ip, self.port, self.token)
+        self.alt_urls = ["http://%s:%d/?t=%s" % (ip, self.port, self.token) for ip in self.ips[1:]]
         self._t = threading.Thread(target=self.httpd.serve_forever, daemon=True)
 
     def start(self):

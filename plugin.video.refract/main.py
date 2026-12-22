@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Refract Sync - Kodi-Video-Plugin."""
 import json
+import math
 import os
 import sys
 import time
@@ -11,6 +12,7 @@ import datetime
 
 import xbmc
 import xbmcaddon
+import secrets_store
 import xbmcgui
 import xbmcplugin
 from xbmcvfs import translatePath
@@ -50,12 +52,12 @@ _TMDB_TIMEOUT = 6              # Sekunden pro Abruf
 _TMDB_MISS_TTL = 6 * 3600      # Fehlschlaege so lange nicht erneut versuchen
 _TMDB_KEY_CACHE = {"t": 0.0, "v": ""}
 
-def _tmdb_key():
+def _tmdb_api_key():
     """TMDB-API-Key aus den Add-on-Einstellungen (steht bewusst nicht im Quelltext)."""
     now = time.time()
     if now - _TMDB_KEY_CACHE["t"] > 30:
         try:
-            _TMDB_KEY_CACHE["v"] = xbmcaddon.Addon().getSettingString("tmdb_api_key").strip()
+            _TMDB_KEY_CACHE["v"] = secrets_store.get("tmdb_api_key")
         except Exception:
             _TMDB_KEY_CACHE["v"] = ""
         _TMDB_KEY_CACHE["t"] = now
@@ -102,7 +104,7 @@ def _tmdb_language():
 def fetch_tmdb_json(path, lang=None):
     api_base = "https://" + "api." + "themoviedb.org" + "/3/"
     sep = "&" if "?" in path else "?"
-    key = _tmdb_key()
+    key = _tmdb_api_key()
     if not key:
         raise RuntimeError("Kein TMDB-API-Key eingetragen (Add-on-Einstellungen oder QR-Eingabe)")
     url = "%s%s%sapi_key=%s&language=%s" % (api_base, path, sep, key, lang or _tmdb_language())
@@ -213,7 +215,7 @@ def get_tmdb_meta(title_type, tmdb_id):
         return entry if isinstance(entry, dict) and "_miss" not in entry else {}
 
 def get_api():
-    key = ADDON.getSettingString("api_key").strip()
+    key = secrets_store.get("api_key")
     if not key:
         raise RuntimeError("Kein Refract API-Key gesetzt (Add-on-Einstellungen, rfk_...)")
     return RefractAPI(key, log, max_wait=8)
@@ -249,6 +251,7 @@ def apply_video_info(listitem, info, unique_ids=None):
         text_setters = {
             "mediatype": tag.setMediaType, "title": tag.setTitle, "plot": tag.setPlot,
             "tvshowtitle": tag.setTvShowTitle, "aired": tag.setFirstAired,
+            "tagline": tag.setTagLine, "mpaa": tag.setMpaa,
         }
         for key, value in info.items():
             if key in text_setters:
@@ -356,9 +359,13 @@ def add_title(item, dub_ids=None):
             prefix += "[COLOR lightgreen][IN BIB][/COLOR] "
         if item.get("_sequel"):
             prefix += "[COLOR orchid][NEUE STAFFEL][/COLOR] "
+    if item.get("_event_new"):
+        prefix = "[COLOR red][B]NEU[/B][/COLOR] " + prefix
     display_name = prefix + raw_name
     if item.get("_lang") and item.get("_air"):
         display_name += " [COLOR gray]- %s[/COLOR]" % item["_air"]
+    if item.get("_event_short"):
+        display_name += " [COLOR gold]· %s[/COLOR]" % item["_event_short"]
 
     meta = get_tmdb_meta(title_type, tmdb_id)
     art = {}
@@ -374,12 +381,37 @@ def add_title(item, dub_ids=None):
     }
     if item.get("_lang"):
         notes = []
+        # Klartext-Status (Skins zeigen oft keinen Titel, aber Plot/Tagline/Altersfreigabe)
+        if lang_val == "dub":
+            status = "GER DUB"
+        elif hint == "dubbed":
+            status = "DUB vermutet"
+        elif lang_val == "sub" and item.get("_conf") == "guess":
+            status = "SUB (unbestaetigt)"
+        elif lang_val == "sub":
+            status = "GER SUB"
+        elif hint == "planned":
+            status = "DUB geplant"
+        else:
+            status = "OFFEN"
+        color = {"GER DUB": "lime", "GER SUB": "cyan", "DUB vermutet": "lime"}.get(status, "khaki")
+        info["tagline"] = "[COLOR %s][B]%s[/B][/COLOR] [COLOR gray]\u00b7 %s%s[/COLOR]" % (
+            color, status, "Film" if mediatype == "movie" else "Serie",
+            (" \u00b7 " + (_grace_text(item) or item["_end"])) if (item.get("_gone") or item.get("_end")) else "")
+        if item.get("_event_text"):
+            notes.append(item["_event_text"] + (" (" + item["_event_short_age"] + ")" if item.get("_event_short_age") else ""))
+        if item.get("_manual"):
+            notes.append("Von dir festgelegt (Menue: Zuruecksetzen)")
         if item.get("_owned"):
             notes.append("In deiner Bibliothek/Refract-Liste")
         if item.get("_sequel"):
             notes.append("Neue Staffel/Fortsetzung")
         if item.get("_air"):
             notes.append(item["_air"])
+        if item.get("_gone"):
+            notes.append("Season beendet: bleibt noch %s, danach faellt der Titel aus 'Neue Season'" % _grace_text(item).replace("beendet, noch ", ""))
+        elif item.get("_end"):
+            notes.append("Bleibt in 'Neue Season' %s (danach faellt der Titel automatisch raus)" % item["_end"])
         if _as_note(item):
             notes.append(_as_note(item))
         if item.get("_via") == "a2y":
@@ -415,7 +447,10 @@ def add_title(item, dub_ids=None):
             is_folder = True
 
     ctx = [(SYNC_LABEL, "RunPlugin(%s)" % sync_url)]
-    if item.get("_lang") and tmdb_id:
+    if item.get("_list_hint") and tmdb_id:
+        ctx.append(("Auf Refract-Liste GER-DUB setzen", "RunPlugin(%s)" % build_url({"mode": "listdubpush", "tmdb": str(tmdb_id)})))
+        ctx.append(("Kein DUB (Hinweis ausblenden)", "RunPlugin(%s)" % build_url({"mode": "listdubno", "tmdb": str(tmdb_id)})))
+    elif item.get("_lang") and tmdb_id:
         ctx.append(("Nicht interessiert (dauerhaft ausblenden)", "RunPlugin(%s)" % build_url({"mode": "localdel", "tmdb": str(tmdb_id)})))
         ctx.append(("Falsch erkannt? Neu zuordnen", "RunPlugin(%s)" % build_url({"mode": "localfix", "key": _season_key(item)})))
         ctx.append(("Auf Refract-Liste setzen (GER-DUB/SUB)", "RunPlugin(%s)" % build_url({"mode": "season2refract", "key": _season_key(item)})))
@@ -424,6 +459,11 @@ def add_title(item, dub_ids=None):
             ctx.append(("Als DUB bestaetigen", "RunPlugin(%s)" % build_url({"mode": "confirmdub", "tmdb": str(tmdb_id)})))
         if item.get("_as") in ("dubbed", "planned") and not item.get("_as_no"):
             ctx.append(("Kein DUB (AniSearch-Hinweis ausblenden)", "RunPlugin(%s)" % build_url({"mode": "nodub", "tmdb": str(tmdb_id)})))
+        ctx.append(("Warum? (Status erklaeren)", "RunPlugin(%s)" % build_url({"mode": "why", "tmdb": str(tmdb_id)})))
+        if item.get("_lang") == "dub":
+            ctx.append(("Ist doch SUB (nicht DUB)", "RunPlugin(%s)" % build_url({"mode": "notdub", "tmdb": str(tmdb_id)})))
+        if item.get("_manual") or item.get("_as_no") or item.get("_via"):
+            ctx.append(("Zuruecksetzen (wieder automatisch)", "RunPlugin(%s)" % build_url({"mode": "resetauto", "tmdb": str(tmdb_id)})))
 
     add_item(
         display_name, target_params,
@@ -531,10 +571,10 @@ def is_fully_watched(item):
     episodes = KodiLibrary().episodes(show["tvshowid"])
     return bool(episodes) and all((ep.get("playcount") or 0) > 0 for ep in episodes)
 
-def prepare_list_items(items, api, newest_first=True):
+def prepare_list_items(items, api, newest_first=True, show_all=False, force_title_sort=False):
     """Blendet Gesehenes aus (wenn aktiv) oder schiebt es ans Ende der Liste."""
     completed_ids = _completed_refract_ids(api)
-    hide = ADDON.getSettingBool("hide_watched")
+    hide = ADDON.getSettingBool("hide_watched") and not show_all
     unwatched = []
     watched = []
     for item in items:
@@ -551,9 +591,19 @@ def prepare_list_items(items, api, newest_first=True):
             unwatched.append(item)
 
     if newest_first:
-        unwatched.sort(key=_added_timestamp, reverse=True)
-        watched.sort(key=_added_timestamp, reverse=True)
+        try:
+            by_title = force_title_sort or ADDON.getSettingInt("list_sort") == 1
+        except Exception:
+            by_title = force_title_sort
+        if by_title:
+            unwatched.sort(key=lambda i: title_of(i).lower())
+            watched.sort(key=lambda i: title_of(i).lower())
+        else:
+            unwatched.sort(key=_added_timestamp, reverse=True)
+            watched.sort(key=_added_timestamp, reverse=True)
 
+    if force_title_sort:
+        return sorted(unwatched + watched, key=lambda i: title_of(i).lower())
     return unwatched + watched
 
 _WATCHED_REFRESH_FLAG = os.path.join(_PROFILE_DIR, "watched_refresh.flag")
@@ -1000,19 +1050,66 @@ def route_library(params):
         finish_dir(content="files", sort=False)
         return
 
-    raw = [
-        item for item in api.library(status=params.get("status"), title_type=title_type)
-        if (item.get("type") or title_type) == title_type
-    ]
+    if params.get("status") == "completed" and not params.get("type"):
+        # 'Abgeschlossen': Serien UND Filme (bei Filmen gibt es nur 'geplant' oder 'abgeschlossen')
+        raw = []
+        for tt in ("show", "movie"):
+            raw += [i for i in api.library(status="completed", title_type=tt) if (i.get("type") or tt) == tt]
+    else:
+        raw = [
+            item for item in api.library(status=params.get("status"), title_type=title_type)
+            if (item.get("type") or title_type) == title_type
+        ]
     if title_type == "movie" and sub in ("regular", "anime"):
         want_anime = (sub == "anime")
         raw = [item for item in raw if _is_anime_movie(item) == want_anime]
 
     dub_ids = _get_dub_ids(api)
-    for item in prepare_list_items(raw, api):
+    # Ordner 'Abgeschlossen'/'Auf dem Laufenden': immer alles zeigen, nach Titel sortiert
+    done_folder = params.get("status") in ("completed", "up_to_date")
+    for item in prepare_list_items(raw, api, show_all=done_folder, force_title_sort=done_folder):
         add_title(item, dub_ids=dub_ids)
     content = "movies" if title_type == "movie" else "tvshows"
+    if params.get("status") == "completed" and not params.get("type"):
+        content = "videos"
     finish_dir(content=content, sort=True)
+
+def route_rewatch(params):
+    """Alles Gesehene/Abgeschlossene - unabhaengig von 'Gesehenes ausblenden' - zum nochmal Anschauen."""
+    api = get_api()
+    sub = params.get("sub")
+    if not sub:
+        art = _default_addon_art()
+        add_item("Filme (zuletzt gesehen zuerst)", {"mode": "rewatch", "sub": "movies"}, art=art, is_folder=True)
+        add_item("Serien (abgeschlossen)", {"mode": "rewatch", "sub": "shows"}, art=art, is_folder=True)
+        finish_dir(content="files", sort=False)
+        return
+    items = []
+    if sub == "movies":
+        seen = {}
+        for h in api.history_movies():
+            movie = h.get("movie") if isinstance(h.get("movie"), dict) else h
+            ids = movie.get("ids") or {}
+            key = ids.get("refract") or ids.get("tmdb") or ids.get("imdb") or title_of(movie)
+            when = str(h.get("watched_at") or h.get("created_at") or "")
+            if key not in seen or when > seen[key][0]:
+                it = dict(movie)
+                it["type"] = "movie"
+                it["updated_at"] = when or it.get("updated_at")
+                seen[key] = (when, it)
+        items = [v[1] for v in sorted(seen.values(), key=lambda v: v[0], reverse=True)]
+        content = "movies"
+    else:
+        for st in ("completed", "up_to_date"):
+            items += [i for i in api.library(status=st, title_type="show") if (i.get("type") or "show") == "show"]
+        items.sort(key=_added_timestamp, reverse=True)
+        content = "tvshows"
+    prefetch_tmdb(items)
+    dub_ids = _get_dub_ids(api)
+    for item in items:
+        add_title(item, dub_ids=dub_ids)
+    finish_dir(content=content, sort=False)
+
 
 def route_lists(_params):
     api = get_api()
@@ -1051,8 +1148,9 @@ def route_list(params):
 
 def route_upnext(_params):
     api = get_api()
-    hide = ADDON.getSettingBool("hide_watched")
-    completed_ids = _completed_refract_ids(api) if hide else set()
+    # Up Next zeigt per Definition nur Unabgeschlossenes - unabhaengig von 'Gesehenes ausblenden'
+    hide = True
+    completed_ids = _completed_refract_ids(api)
 
     dub_set, sub_set = _get_dub_ids(api)
     entries = list(api.up_next())
@@ -1129,6 +1227,17 @@ def _default_addon_art():
         "poster": ADDON.getAddonInfo("icon"),
         "fanart": ADDON.getAddonInfo("fanart"),
     }
+
+def _menu_art(name):
+    """Eigenes Menue-Bild (resources/media/<name>.png); fehlt es, gilt das Standard-Icon."""
+    art = _default_addon_art()
+    try:
+        path = os.path.join(translatePath(ADDON.getAddonInfo("path")), "resources", "media", name + ".png")
+        if os.path.exists(path):
+            art.update({"icon": path, "thumb": path, "poster": path})
+    except Exception:
+        pass
+    return art
 
 def route_preload(_params):
     """Laedt den Refract-Verlauf und alle fehlenden Poster/Anime-Tags vor."""
@@ -1257,6 +1366,7 @@ def _get_dub_ids(api, force_refresh=False, include_local=True):
         except Exception as err:
             failed = True
             log("DUB-Liste (%s) uebersprungen: %s" % (lid, err))
+    sub_titles = {}
     for lid, _ in sub_lists:
         try:
             for item in fetch_fn(lid):
@@ -1264,6 +1374,10 @@ def _get_dub_ids(api, force_refresh=False, include_local=True):
                 for k in ("refract", "tmdb", "tvdb"):
                     if ids.get(k) is not None:
                         sub_set.add((k, str(ids[k])))
+                if ids.get("tmdb") is not None:
+                    sub_titles[str(ids["tmdb"])] = {
+                        "title": title_of(item), "year": item.get("year"),
+                        "type": "movie" if item.get("type") == "movie" else "show"}
         except Exception as err:
             failed = True
             log("SUB-Liste (%s) uebersprungen: %s" % (lid, err))
@@ -1273,6 +1387,8 @@ def _get_dub_ids(api, force_refresh=False, include_local=True):
         dub_set |= set(tuple(x) for x in old.get("dub", []))
         sub_set |= set(tuple(x) for x in old.get("sub", []))
         return dub_set, sub_set
+    if sub_titles:
+        _save_json_file(_SUB_TITLES_PATH, sub_titles)
     try:
         os.makedirs(_PROFILE_DIR, exist_ok=True)
         tmp = _DUB_SUB_CACHE_PATH + ".tmp"
@@ -1319,10 +1435,13 @@ def route_adddub(params):
 def _norm_title(text):
     """Vereinheitlicht Apostrophe und Sonderzeichen fuer treffsicheren Abgleich."""
     import re
-    t = (text or "").lower().replace("’", "'").replace("`", "'").replace("'", "")
+    t = (text or "").lower()
+    for ch in "\u2018\u2019\u02bc\u00b4\u2032`":
+        t = t.replace(ch, "'")
+    t = t.replace("'", "")
     return re.sub(r"\s+", " ", t).strip()
 
-_NEWS_VERSION = 2   # 2 = echtes Veroeffentlichungsdatum + erhaltene Zeilenumbrueche
+_NEWS_VERSION = 3   # 3 = Kommentarbereiche werden abgeschnitten; 2 = echtes Veroeffentlichungsdatum + erhaltene Zeilenumbrueche
 
 def _news_body_text(body_html):
     """HTML -> Text, aber mit Zeilenumbruechen an Absaetzen/Listenpunkten/Ueberschriften."""
@@ -1356,9 +1475,11 @@ def _news_entry_html(art_html):
     if not m:
         return art_html
     rest = art_html[m.end():]
-    cut = re.search(r'</article>|<footer|id="comments"|class="[^"]*(?:related|sidebar|comments)', rest, re.I)
-    if cut:
-        return rest[:cut.start()]
+    markers = re.compile(r'</article>|<footer|id=["\']comments["\']|id=["\']respond["\']|'
+                         r'class=["\'][^"\']*(?:related|sidebar|comment|disqus|wpdiscuz|wpd-)', re.I)
+    for cut in markers.finditer(rest):
+        if cut.start() > 300:           # ein frueher Treffer (z. B. Kommentar-Zaehler im Kopf) darf den Text nicht leeren
+            return rest[:cut.start()]
     return rest.split("</div>")[0]
 
 def _refresh_dub_news_cache(limit=25):
@@ -1458,14 +1579,17 @@ import re as _re
 
 # Nur klare Hinweise. "deutscher Trailer", "Blu-ray", "disc" zaehlen NICHT.
 _DUB_RE = _re.compile(
-    r"synchro\w*|synchron\w*|auf\s+deutsch|simuldub|ger[\s-]?dub|\+\s*dub|"
+    r"synchro\w*|synchron\w*|sprachausgabe|auf\s+deutsch|simuldub|ger[\s-]?dub|\+\s*dub|"
     r"deutsch\w*\s+(?:fassung|vertonung|sprachfassung|dub|sprecher\w*)")
 _SUB_RE = _re.compile(
     r"untertitel\w*|ger[\s-]?sub|(?<![a-zäöüß])omu(?![a-zäöüß])|simulcast\w*|im\s+originalton")
 
 def _ctx_norm(text):
     """Kleinschreibung, Apostrophe weg, Leerzeichen vereinheitlichen, ZEILENUMBRUECHE bleiben."""
-    t = (text or "").lower().replace("\u2019", "'").replace("`", "'").replace("'", "")
+    t = (text or "").lower()
+    for ch in "\u2018\u2019\u02bc\u00b4\u2032`":
+        t = t.replace(ch, "'")
+    t = t.replace("'", "")
     return _re.sub(r"[ \t\r\f\v\u00a0]+", " ", t)
 
 def _build_news_corpus(articles):
@@ -1476,14 +1600,19 @@ def _build_news_corpus(articles):
          Synchro). Wer dort aufgelistet ist, laeuft als Sub. Fuer DUB gibt es diese Abkuerzung
          bewusst nicht: eine Synchro muss direkt beim Titel stehen.
     """
-    parts, sub_parts = [], []
-    for a in articles.values():
+    parts, sub_parts, idx, idx_sub = [], [], [], []
+    pos = sub_pos = 0
+    for link, a in articles.items():
         head = _ctx_norm(a.get("h", ""))
         text = head + "\n" + _ctx_norm(a.get("b", ""))
+        idx.append((pos, a.get("h", ""), link))
+        pos += len(text) + 2
         parts.append(text)
         if _SUB_RE.search(head) and not _DUB_RE.search(head):
+            idx_sub.append((sub_pos, a.get("h", ""), link))
+            sub_pos += len(text) + 2
             sub_parts.append(text)
-    return {"all": "\n\n".join(parts), "sub": "\n\n".join(sub_parts)}
+    return {"all": "\n\n".join(parts), "sub": "\n\n".join(sub_parts), "idx": idx, "idx_sub": idx_sub}
 
 def _find_mentions(text, name, quoted_only=False):
     """Fundstellen von name als ganzes Wort (nicht mitten in einem anderen Wort)."""
@@ -1502,40 +1631,139 @@ def _find_mentions(text, name, quoted_only=False):
             continue
         yield i, j
 
+_MONTH_RE = _re.compile(r"(januar|februar|m\u00e4rz|maerz|april|mai|juni|juli|august|september|oktober|november|dezember)\b")
+_ANAPHOR_RE = _re.compile(r"\b(die|der|den|das|diese[rnm]?)\s+(anime-?serie|anime|serie|reihe|remake|produktion|staffel|show)\b")
+
+def _is_date_dot(s, k):
+    """'4. Oktober': der Punkt nach einer Zahl vor einem Monatsnamen beendet keinen Satz."""
+    return k > 0 and s[k - 1].isdigit() and bool(_MONTH_RE.match(s[k + 1:].lstrip()))
+
+def _first_end(s, chars=".!?\n\u00bb"):
+    for k, ch in enumerate(s):
+        if ch in chars and not (ch == "." and _is_date_dot(s, k)):
+            return k
+    return -1
+
+def _last_end(s):
+    for k in range(len(s) - 1, -1, -1):
+        if s[k] in ".!?\n" and not (s[k] == "." and _is_date_dot(s, k)):
+            return k
+    return -1
+
 def _mention_context(text, i, j):
-    """Der Satz/Listenpunkt rund um die Fundstelle, ohne Nachbar-Titel in »...«-Aufzaehlungen."""
-    left = text[max(0, i - 90):i]
-    cut = max(left.rfind(c) for c in ".!?\n")
+    """Der Satz/Listenpunkt rund um die Fundstelle, ohne Nachbar-Titel in »...«-Aufzaehlungen.
+
+    Datums-Punkte ('seit dem 4. Oktober') beenden keinen Satz. Beginnt der Folgesatz mit 'die Serie',
+    'der Anime', 'das Remake' usw. (und nennt keinen anderen Titel), gehoert er noch zum Titel.
+    """
+    left = text[max(0, i - 140):i]
+    cut = _last_end(left)
     if cut >= 0:
         left = left[cut + 1:]
     if "\u00ab" in left:                      # Ende des vorigen Titels
         left = left[left.rfind("\u00ab") + 1:]
     if "," in left or ";" in left:
         left = left[max(left.rfind(","), left.rfind(";")) + 1:]
-    right = text[j:j + 90]
-    ends = [right.find(c) for c in ".!?\n\u00bb" if right.find(c) >= 0]
-    if ends:
-        right = right[:min(ends)]
-    return left + " " + right
+    right = text[j:j + 260]
+    end = _first_end(right)
+    follow = ""
+    if end >= 0:
+        if right[end] == ".":
+            nxt = right[end + 1:].lstrip(" ")
+            ne = _first_end(nxt, ".!?\n")
+            nxt = nxt[:ne] if ne >= 0 else nxt
+            if "\u00bb" not in nxt and _ANAPHOR_RE.search(nxt):
+                follow = " " + nxt
+        right = right[:end]
+    return left + " " + right + follow
 
-def _classify_in_news(corpus, names):
-    """'dub' | 'sub' | None.
+_LANG_LINE_RE = _re.compile(r"sprachen?\s*:[^\n]*deutsch")
+
+def _lookahead_dub(text, i, j):
+    """Titel steht allein in einer kurzen Zeile (Ueberschrift/Infobox), die Sprachen folgen darunter,
+    z.B. '»Titel« (Simulcast)' / 'Sprachen: Deutsch und Japanisch mit Untertiteln'."""
+    ls = text.rfind("\n", 0, i) + 1
+    le = text.find("\n", j)
+    if le < 0:
+        return False
+    if len(text[ls:le].strip()) > 70:
+        return False
+    pos, lines = le + 1, []
+    for _ in range(3):
+        e = text.find("\n", pos)
+        line = text[pos:e if e >= 0 else len(text)].strip()
+        if not line or "\u00bb" in line:
+            break
+        lines.append(line)
+        if e < 0:
+            break
+        pos = e + 1
+    blob = " ".join(lines)
+    return bool(blob) and bool(_DUB_RE.search(blob) or _LANG_LINE_RE.search(blob))
+
+def _name_variants(names):
+    """Schreibweisen, unter denen Anime2You einen Titel nennt: ohne '(2026)', ohne Untertitel nach ':', ohne 'the'.
+    Nur fuer die Anime2You-Pruefung gedacht (nicht fuer 'in Bibliothek')."""
+    out = []
+    def add(v, derived=False):
+        v = _re.sub(r"\s+", " ", v or "").strip(" -:")
+        if len(v) < 6 or v in out:
+            return
+        if derived and " " not in v:
+            return      # abgeleitete Ein-Wort-Kurzform (z. B. "naruto", "evangelion") ist ein Franchise-Name und trifft fremde Serien
+        out.append(v)
+    for n in names:
+        if not n:
+            continue
+        add(n)                                                            # Originalnamen immer
+        base = _re.sub(r"\s*\((?:19|20)\d\d\)\s*$", "", n)            # "(2026)" = Remake-Kennzeichnung
+        add(base, derived=(base != n))
+        for b in (n, base):
+            head = _re.split(r"\s*:\s*|\s+-\s+", b)[0]
+            if head != b and len(head) >= 10:
+                add(head, derived=True)
+            for pre in ("the ", "a "):
+                if b.startswith(pre):
+                    add(b[len(pre):], derived=True)
+    return out
+
+def _article_at(corpus, key, pos):
+    """(Ueberschrift, Link) des Artikels, in dem die Textstelle pos liegt."""
+    import bisect
+    idx = corpus.get(key) or []
+    if not idx:
+        return "", ""
+    k = bisect.bisect_right([e[0] for e in idx], pos) - 1
+    return (idx[k][1], idx[k][2]) if k >= 0 else ("", "")
+
+def _make_why(corpus, which, name, i, ctx, j=None):
+    head, link = _article_at(corpus, "idx" if which == "all" else "idx_sub", i)
+    text = corpus["all"] if which == "all" else corpus["sub"]
+    end = (j if j is not None else i + len(name))
+    window = text[max(0, i - 120):min(len(text), end + 220)]
+    snippet = _re.sub(r"\s+", " ", window).strip()
+    if len(snippet) < 40:
+        snippet = _re.sub(r"\s+", " ", ctx or "").strip()
+    return {"name": name, "headline": head, "link": link, "snippet": snippet[:360]}
+
+def _classify_in_news_why(corpus, names):
+    """('dub' | 'sub' | None, Beleg). Der Beleg nennt den Namen, den Artikel und den Satz des Treffers.
 
     dub: Titel UND Synchro-Hinweis stehen im selben Satz/Listenpunkt.
     sub: Hinweis im selben Satz/Listenpunkt, oder Titel steht in einem Simulcast-Sammelartikel.
     """
     text = corpus["all"]
-    found = None
+    found, found_why = None, None
     for name in names:
         if not name or name not in text:             # schneller Vorfilter (C-Suche)
             continue
         quoted_only = len(name) < 6 and " " not in name
         for i, j in _find_mentions(text, name, quoted_only):
             ctx = _mention_context(text, i, j)
-            if _DUB_RE.search(ctx):
-                return "dub"
-            if _SUB_RE.search(ctx):
-                found = "sub"
+            if _DUB_RE.search(ctx) or _lookahead_dub(text, i, j):
+                return "dub", _make_why(corpus, "all", name, i, ctx, j)
+            if _SUB_RE.search(ctx) and found is None:
+                found, found_why = "sub", _make_why(corpus, "all", name, i, ctx, j)
     sub_text = corpus["sub"]
     if found is None and sub_text:
         for name in names:
@@ -1546,8 +1774,31 @@ def _classify_in_news(corpus, names):
                 # Nur echte Listenzeilen (Titel am Zeilenanfang), keine Erwaehnung im Fliesstext
                 prefix = sub_text[sub_text.rfind("\n", 0, i) + 1:i].replace("\u00bb", "").strip()
                 if len(prefix) <= 4:
-                    return "sub"
-    return found
+                    return "sub", _make_why(corpus, "sub", name, i, sub_text[sub_text.rfind("\n", 0, i) + 1:j + 60], j)
+    return found, found_why
+
+def _classify_in_news(corpus, names):
+    return _classify_in_news_why(corpus, names)[0]
+
+def _why_short(x):
+    """Kurzer Grund fuer das Aenderungsprotokoll."""
+    w = x.get("_why") or {}
+    src = w.get("src")
+    head = (w.get("headline") or "").strip()
+    head = (head[:57] + "...") if len(head) > 60 else head
+    if src == "news" and w.get("name"):
+        return "News-Treffer fuer \u00bb%s\u00ab%s" % (w["name"], " in \u201e%s\u201c" % head if head else "")
+    if src == "a2y" and w.get("name"):
+        return "Anime2You-Suche: \u00bb%s\u00ab%s" % (w["name"], " in \u201e%s\u201c" % head if head else "")
+    if src == "liste":
+        return "steht auf deiner Refract-Liste %s" % (w.get("list") or "")
+    return ""
+
+def _why_log(x, why_dict):
+    log("DUB durch %s: '%s' | Name: '%s' | Artikel: %s | Satz: %s" % (
+        "News" if why_dict.get("src") == "news" else "Anime2You-Suche",
+        x.get("_season_title") or x.get("title"), why_dict.get("name"),
+        (why_dict.get("headline") or "")[:90], (why_dict.get("snippet") or "")[:200]))
 
 
 _SEASON_LAST_SYNC_PATH = os.path.join(_PROFILE_DIR, "season_last_sync.txt")
@@ -1584,7 +1835,8 @@ def _season_key(entry_or_media, name=None):
     return "t:" + _norm_title(base)
 
 _SEASON_SUFFIX_RE = _re.compile(
-    r"\b(season|staffel|part|teil|cour)\s*\d+\b|\b\d+(st|nd|rd|th)\s+(season|part|cour)\b|\bthe\s+final\s+season\b|\bfinal\s+season\b",
+    r"\b(season|staffel|part|teil|cour)\s*\d+\b|\b\d+(st|nd|rd|th)\s+(season|part|cour)\b|\bthe\s+final\s+season\b|\bfinal\s+season\b"
+    r"|\u7b2c\s*\d+\s*(\u671f|\u30af\u30fc\u30eb|\u30b7\u30fc\u30ba\u30f3|\u5e61)|\d+\u671f",
     _re.I)
 
 def _match_norm(text):
@@ -1665,6 +1917,39 @@ def _air_text(media):
         pass
     return ""
 
+_SEASON_GRACE_DAYS = 30
+
+def _grace_text(item):
+    """'noch N Tage', solange ein beendeter Titel in der Nachfrist steht."""
+    gone = float(item.get("_gone") or 0)
+    if not gone:
+        return ""
+    left = int(math.ceil(_SEASON_GRACE_DAYS - (time.time() - gone) / 86400.0))
+    return "beendet, noch %d Tag%s" % (max(left, 0), "" if left == 1 else "e")
+
+def _end_text(media):
+    """Voraussichtliches Season-Ende (AniList-Daten): ab dann faellt der Titel aus 'Neue Season'."""
+    try:
+        eps = int(media.get("episodes") or 0)
+        nxt = media.get("nextAiringEpisode") or {}
+        fmt = (media.get("format") or "").upper()
+        status = (media.get("status") or "").upper()
+        if fmt == "MOVIE":
+            return ""
+        if eps and nxt.get("airingAt") and nxt.get("episode"):
+            end = datetime.datetime.fromtimestamp(int(nxt["airingAt"])) + datetime.timedelta(
+                weeks=max(0, eps - int(nxt["episode"])))
+            return "bis ca. %s" % end.strftime("%d.%m.%y")
+        sd = media.get("startDate") or {}
+        if eps and status == "NOT_YET_RELEASED" and sd.get("year") and sd.get("month") and sd.get("day"):
+            end = datetime.datetime(sd["year"], sd["month"], sd["day"]) + datetime.timedelta(weeks=max(0, eps - 1))
+            return "bis ca. %s" % end.strftime("%d.%m.%y")
+        if status == "RELEASING" and not eps:
+            return "Ende offen"
+    except Exception:
+        pass
+    return ""
+
 def _entry_from_tmdb_id(tmdb_id, t_type, name, year=0):
     return {"type": t_type, "title": name, "_season_title": name, "year": year or 0,
             "ids": {"tmdb": tmdb_id}}
@@ -1684,7 +1969,7 @@ def _resolve_season_tmdb(anime_name, anilist_format, media=None):
     if len(anime_name.strip()) < 4:
         return None
     t_obj = media.get("title") or {}
-    names = [n for n in [anime_name, t_obj.get("english"), t_obj.get("romaji")] +
+    names = [n for n in [anime_name, t_obj.get("english"), t_obj.get("romaji"), t_obj.get("native")] +
              list(media.get("synonyms") or []) if n and len(n.strip()) >= 3]
     origin = (media.get("countryOfOrigin") or "").upper()
     allowed_c = {origin} if origin else {"JP", "CN", "KR", "TW"}
@@ -1693,6 +1978,9 @@ def _resolve_season_tmdb(anime_name, anilist_format, media=None):
     rom = (t_obj.get("romaji") or "").strip()
     eng = (t_obj.get("english") or "").strip()
     queries = _search_variants([x for x in (anime_name, eng, rom) if x])
+    nat = (t_obj.get("native") or "").strip()
+    if len(nat) >= 3 and nat not in queries:
+        queries.append(_SEASON_SUFFIX_RE.sub(" ", nat).strip() or nat)    # japanischer Originaltitel als letzte Suche
     seen, results = set(), []
     last_err, ok_q = None, 0
     for q in queries:
@@ -1774,7 +2062,7 @@ def _fetch_anilist_season():
               startDate { year month day }
               nextAiringEpisode { airingAt episode }
               relations { edges { relationType } }
-              title { english romaji }
+              title { english romaji native }
               coverImage { large }
               synonyms
               externalLinks { site }
@@ -1870,14 +2158,107 @@ def _anisearch_enabled():
     except Exception:
         return True
 
-def _anisearch_client():
-    from anisearch_dubs import AniSearch
+def _user_agent():
     try:
         contact = (ADDON.getSettingString("anisearch_contact") or "").strip()
     except Exception:
         contact = ""
-    ua = "RefractSync/%s (Kodi add-on%s)" % (ADDON.getAddonInfo("version"), "; " + contact if contact else "")
-    return AniSearch(_ANISEARCH_CACHE_PATH, ua, log=log)
+    return "RefractSync/%s (Kodi add-on%s)" % (ADDON.getAddonInfo("version"), "; " + contact if contact else "")
+
+def _anisearch_client():
+    from anisearch_dubs import AniSearch
+    return AniSearch(_ANISEARCH_CACHE_PATH, _user_agent(), log=log)
+
+_SUB_TITLES_PATH = os.path.join(_PROFILE_DIR, "sub_list_titles.json")
+_LIST_HINTS_PATH = os.path.join(_PROFILE_DIR, "list_dub_hints.json")
+_ANIME_MAP_PATH = os.path.join(_PROFILE_DIR, "anime_map_cache.json")
+_LIST_VIEW_MAX = 200
+
+def _list_dubs_enabled():
+    return _anisearch_enabled() and _setting_bool("anisearch_lists_enabled", True)
+
+def _check_list_dubs(force=False):
+    """Stufe 2: Titel deiner GER-SUB-Liste, fuer die AniSearch inzwischen eine deutsche Synchro kennt.
+
+    TMDB-ID -> MAL-ID(s) (Community-Liste) -> aniSearch-ID -> Synchro-Status. Nur Hinweis: nichts wird
+    geaendert oder auf Listen gesetzt. Neu hinzugekommene Treffer landen im Aenderungsprotokoll und
+    loesen eine Meldung aus; der allererste Lauf legt nur die Ausgangslage an (keine Meldungsflut).
+    """
+    if not _list_dubs_enabled():
+        return
+    titles = _load_json_file(_SUB_TITLES_PATH, {})
+    if not titles:
+        return
+    client = _anisearch_client()
+    if not client.refresh():
+        log("AniSearch Listen: noch keine AniSearch-Daten, uebersprungen")
+        return
+    from anime_map import AnimeMap
+    amap = AnimeMap(_ANIME_MAP_PATH, _user_agent(), log=log)
+    if not amap.refresh(force=force):
+        log("AniSearch Listen: keine TMDB-MAL-Zuordnung verfuegbar, uebersprungen")
+        return
+    raw = _load_json_file(_DUB_SUB_CACHE_PATH, {})
+    dub_tmdb = {str(x[1]) for x in raw.get("dub", []) if len(x) == 2 and x[0] == "tmdb"}
+    store = _load_json_file(_LIST_HINTS_PATH, {})
+    old = store.get("hints") or {}
+    ignored = set(store.get("ignored") or [])
+    baseline = bool(store.get("baseline"))
+    now = time.time()
+    hints, mapped, new_events = {}, 0, []
+    for tid, t in titles.items():
+        if tid in dub_tmdb:
+            continue
+        mals = amap.mals_for(t.get("type"), tid)
+        if not mals:
+            continue
+        mapped += 1
+        states = [st for st in (client.status_for_mal(m) for m in mals) if st]
+        dubbed = sum(1 for st in states if st == "dubbed")
+        planned = sum(1 for st in states if st == "planned")
+        if not dubbed and not planned:
+            continue
+        status = "dubbed" if dubbed else "planned"
+        prev = old.get(tid) or {}
+        hints[tid] = {"title": t.get("title"), "year": t.get("year"), "type": t.get("type"), "status": status,
+                      "dubbed": dubbed, "planned": planned, "total": len(states),
+                      "first": prev.get("first") or now, "pushed": bool(prev.get("pushed"))}
+        if baseline and tid not in ignored and (tid not in old or (prev.get("status") != "dubbed" and status == "dubbed")):
+            part = "" if len(states) < 2 else " (%d von %d Teilen)" % (dubbed or planned, len(states))
+            word = "vorhanden" if status == "dubbed" else "geplant"
+            new_events.append({"ts": now, "key": "list:" + tid, "tmdb": tid, "title": t.get("title") or "?",
+                               "kind": "liste", "short": "Synchro " + word,
+                               "text": "AniSearch: deutsche Synchro %s bei einem Titel deiner SUB-Liste%s" % (word, part)})
+    _save_json_file(_LIST_HINTS_PATH, {"baseline": True, "ignored": sorted(ignored), "hints": hints, "ts": now})
+    log("AniSearch Listen: %d SUB-Titel, %d mit MAL-Zuordnung, %d mit deutscher Synchro (davon %d nur geplant)"
+        % (len(titles), mapped, len(hints), sum(1 for h in hints.values() if h["status"] == "planned")))
+    if new_events:
+        _append_changes(new_events, now)
+        try:
+            xbmcgui.Dialog().notification(
+                "AniSearch", "SUB-Liste: Synchro bei " + _short_names([e["title"] for e in new_events]), time=8000)
+        except Exception:
+            pass
+
+def _list_hint_rows():
+    store = _load_json_file(_LIST_HINTS_PATH, {})
+    ignored = set(store.get("ignored") or [])
+    rows = [(tid, h) for tid, h in (store.get("hints") or {}).items() if tid not in ignored and not h.get("pushed")]
+    rows.sort(key=lambda r: (0 if r[1].get("status") == "dubbed" else 1, (r[1].get("title") or "").lower()))
+    return rows
+
+def _list_hint_item(tid, h):
+    """Baut einen Eintrag fuer add_title aus einem Treffer der SUB-Liste."""
+    part = ""
+    if h.get("total", 1) > 1:
+        part = " (%d von %d Teilen)" % (h.get("dubbed") or h.get("planned") or 0, h["total"])
+    word = "vorhanden" if h.get("status") == "dubbed" else "geplant"
+    item = {"type": h.get("type") or "show", "title": h.get("title") or "?", "ids": {"tmdb": tid},
+            "_lang": "other", "_as": h.get("status"), "_list_hint": True,
+            "_event_text": "AniSearch: deutsche Synchro %s%s - steht auf deiner SUB-Liste" % (word, part)}
+    if h.get("year"):
+        item["year"] = h["year"]
+    return item
 
 def _as_hint(item):
     """AniSearch-Hinweis fuer die Anzeige: 'dubbed' | 'planned' | None.
@@ -1975,7 +2356,7 @@ _A2Y_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWe
 _A2Y_SEARCH_CACHE_PATH = os.path.join(_PROFILE_DIR, "a2y_search_cache.json")
 _A2Y_NEWS_CACHE_PATH = os.path.join(_PROFILE_DIR, "dub_news_cache.json")   # dieselbe Datei wie der News-Abruf
 _A2Y_SEARCH_TTL = 14 * 86400      # dieselbe Suche fruehestens nach 14 Tagen wiederholen
-_A2Y_MAX_ARTICLES = 4             # pro Titel hoechstens so viele Artikel laden
+_A2Y_MAX_ARTICLES = 6             # pro Titel hoechstens so viele Artikel laden
 
 def _a2y_enabled():
     try:
@@ -2013,9 +2394,28 @@ def _a2y_slug_matches(link, names):
             return True
     return False
 
+_A2Y_CACHE_V = "v3|"     # erhoehen, wenn sich Suche/Erkennung aendert: alte (leere) Treffer werden dann verworfen
+
+def _a2y_ckey(query):
+    return _A2Y_CACHE_V + _norm_title(query)
+
+def _a2y_clean_query(query):
+    """Apostrophe/Anfuehrungszeichen raus: die Suchseite findet 'Devils Crest' besser als "Devils' Crest"."""
+    import re
+    q = query
+    for ch in "\u2018\u2019\u02bc\u00b4\u2032`'\"\u201c\u201d\u00bb\u00ab":
+        q = q.replace(ch, "")
+    return re.sub(r"\s+", " ", q).strip()
+
 def _a2y_search_links(query):
     import re
-    text = _http_get_text(_A2Y_BASE + "/?s=" + urllib.parse.quote_plus(query + " Synchro"))
+    q = _a2y_clean_query(query)
+    q = re.sub(r"\s*\((?:19|20)\d\d\)\s*$", "", q)                 # "(2026)" steht in keiner Artikel-Ueberschrift
+    head = re.split(r"\s*:\s*|\s+-\s+", q)[0]
+    if head != q and len(head) >= 10:
+        q = head                                                       # Untertitel weglassen
+    # ohne "Synchro": die Suche liefert sonst Synchro-Sammelartikel statt der Artikel zum Titel
+    text = _http_get_text(_A2Y_BASE + "/?s=" + urllib.parse.quote_plus(q))
     links = []
     for m in re.finditer(r'href="(https://www\.anime2you\.de/news/\d+/[^"]+)"', text):
         lnk = m.group(1).split("#")[0]
@@ -2052,18 +2452,20 @@ def _a2y_confirm_dubs(saved, media_by_id, max_titles):
             continue
         media = media_by_id.get(str(x.get("_al_id") or "")) or {}
         names = _media_check_names(media) if media else []
-        base = _norm_title(x.get("_season_title") or x.get("title") or "")
-        if len(base) >= 4 and base not in names:
-            names.append(base)
+        for t in [x.get("_season_title"), x.get("title")] + list(x.get("_names") or []):   # alle bekannten Namen
+            base = _norm_title(t or "")
+            if len(base) >= 4 and base not in names:
+                names.append(base)
+        names = _name_variants(names)
         if not names:
             continue
         tobj = media.get("title") or {}
         queries = []
         for q in ((tobj.get("romaji") or "").strip(), (tobj.get("english") or "").strip(),
-                  (x.get("_season_title") or x.get("title") or "").strip()):
+                  (x.get("_season_title") or "").strip(), (x.get("title") or "").strip()):
             if q and _norm_title(q) not in [_norm_title(e) for e in queries]:
                 queries.append(q)
-        cands.append({"entry": x, "names": names, "queries": queries[:2]})
+        cands.append({"entry": x, "names": names, "queries": queries[:3]})
     if not cands:
         return 0
 
@@ -2071,9 +2473,9 @@ def _a2y_confirm_dubs(saved, media_by_id, max_titles):
     now = time.time()
 
     def last_search(c):
-        return min((search_cache.get(_norm_title(q), {}).get("ts", 0) for q in c["queries"]), default=0)
+        return min((search_cache.get(_a2y_ckey(q), {}).get("ts", 0) for q in c["queries"]), default=0)
 
-    due = [c for c in cands if any(now - search_cache.get(_norm_title(q), {}).get("ts", 0) >= _A2Y_SEARCH_TTL
+    due = [c for c in cands if any(now - search_cache.get(_a2y_ckey(q), {}).get("ts", 0) >= _A2Y_SEARCH_TTL
                                    for q in c["queries"])]
     due.sort(key=last_search)
     news = _load_json_file(_A2Y_NEWS_CACHE_PATH, {})
@@ -2084,7 +2486,7 @@ def _a2y_confirm_dubs(saved, media_by_id, max_titles):
         searched += 1
         found = []
         for q in c["queries"]:
-            key = _norm_title(q)
+            key = _a2y_ckey(q)
             cached = search_cache.get(key)
             if cached and now - cached.get("ts", 0) < _A2Y_SEARCH_TTL:
                 links = cached.get("links", [])
@@ -2098,8 +2500,8 @@ def _a2y_confirm_dubs(saved, media_by_id, max_titles):
                 search_cache[key] = {"ts": now, "links": links}
                 time.sleep(0.7)
             found += [l for l in links if l not in found and _a2y_slug_matches(l, c["names"])]
-            if found:
-                break
+            log("Anime2You-Suche '%s': %d Links, %d mit passendem Titel in der Adresse" % (q, len(links), len(found)))
+            # alle Namen durchsuchen (AniList kann "Demons'", TMDB/Anime2You "Devils'" nennen)
         for link in found[:_A2Y_MAX_ARTICLES]:
             if link in news:
                 continue
@@ -2119,18 +2521,179 @@ def _a2y_confirm_dubs(saved, media_by_id, max_titles):
     corpus = _build_news_corpus(news)
     confirmed = []
     for c in cands:
-        if _classify_in_news(corpus, c["names"]) == "dub":
+        cls_a, why_a = _classify_in_news_why(corpus, c["names"])
+        if cls_a == "dub":
             x = c["entry"]
             x["_lang"], x["_conf"], x["_via"] = "dub", "ok", "a2y"
+            if why_a:
+                x["_why"] = dict(why_a, src="a2y")
+                _why_log(x, x["_why"])
             confirmed.append(x.get("_season_title") or x.get("title") or "?")
     log("Anime2You-Suche: %d Titel gesucht, %d neue Artikel, %d als DUB bestaetigt, %d noch offen"
         % (searched, added, len(confirmed), len(cands) - len(confirmed)))
+    # Pro offenem [DUB?]-Titel: warum? (hilft bei der Fehlersuche, steht komplett im Log)
+    for c in cands:
+        x = c["entry"]
+        if x.get("_lang") == "dub" and x.get("_conf") == "ok":
+            continue
+        links = []
+        last = 0
+        for q in c["queries"]:
+            ent = search_cache.get(_a2y_ckey(q)) or {}
+            last = max(last, ent.get("ts", 0))
+            links += [l for l in ent.get("links", []) if l not in links and _a2y_slug_matches(l, c["names"])]
+        age = "noch nie" if not last else "vor %d Tag(en)" % int((now - last) // 86400)
+        snip = ""
+        for l in links:
+            a = news.get(l)
+            if not a:
+                continue
+            txt = _ctx_norm((a.get("h") or "") + "\n" + (a.get("b") or ""))
+            pos = min([txt.find(n) for n in c["names"] if n and txt.find(n) >= 0] or [-1])
+            if pos >= 0:
+                snip = " | Textstelle: ..." + txt[max(0, pos - 80):pos + 260].replace("\n", " / ") + "..."
+                break
+        log("DUB? offen: '%s' | Namen: %s | gesucht: %s | Artikel mit Titel in Adresse: %d (davon geladen: %d) | Ergebnis: %s"
+            % (x.get("_season_title") or x.get("title"), ", ".join(c["names"][:6]), age, len(links),
+               sum(1 for l in links if l in news),
+               "kein passender Artikel gefunden" if not links else
+               ("Artikel nicht geladen" if not any(l in news for l in links) else
+                "Artikel da, aber Synchro nicht beim Titel erkannt")) + snip)
     if confirmed:
         try:
             xbmcgui.Dialog().notification("Anime2You", "Synchro bestaetigt: " + _short_names(confirmed), time=8000)
         except Exception:
             pass
     return len(confirmed)
+
+_CHANGES_PATH = os.path.join(_PROFILE_DIR, "season_changes.json")
+_CHANGES_KEEP_DAYS = 120
+_CHANGES_MAX = 300
+
+def _load_changes():
+    data = _load_json_file(_CHANGES_PATH, {})
+    return data if isinstance(data, dict) else {}
+
+def _save_changes(data):
+    _save_json_file(_CHANGES_PATH, data)
+
+def _unread_changes():
+    data = _load_changes()
+    last = float(data.get("last_seen") or 0)
+    return sum(1 for e in data.get("events") or [] if float(e.get("ts") or 0) > last)
+
+def _age_text(ts):
+    days = int((time.time() - float(ts or 0)) // 86400)
+    if days <= 0:
+        return "heute"
+    if days == 1:
+        return "gestern"
+    return "vor %d Tagen" % days
+
+def _season_snapshot(saved):
+    """Merkt sich vor dem Abgleich den Stand jedes Season-Titels, um danach Aenderungen zu erkennen."""
+    snap = {}
+    for x in saved:
+        if "_s_idx" in x:
+            snap[str(_season_key(x))] = {"lang": x.get("_lang"), "conf": x.get("_conf"), "as": x.get("_as")}
+    return snap
+
+def _record_season_changes(before, saved):
+    """Schreibt Aenderungen seit dem letzten Abgleich ins Protokoll (Ansicht 'Neu seit letztem Besuch').
+
+    Erfasst: Titel wird DUB (auch SUB -> DUB), AniSearch meldet Synchro vorhanden/geplant, neue Staffel
+    oder neuer Titel, den du schon hast. Von dir selbst gesetzte Markierungen zaehlen nicht.
+    """
+    try:
+        now = time.time()
+        found = []
+        for x in saved:
+            if "_s_idx" not in x:
+                continue
+            key = str(_season_key(x))
+            title = x.get("_season_title") or x.get("title") or "?"
+
+            def add(kind, short, text, x=x, key=key, title=title):
+                found.append({"ts": now, "key": key, "tmdb": str((x.get("ids") or {}).get("tmdb") or ""),
+                              "title": title, "kind": kind, "short": short, "text": text})
+
+            old = before.get(key)
+            if old is None:
+                if not before:          # erster Abgleich: nicht alles als neu melden
+                    continue
+                if x.get("_owned") and x.get("_sequel"):
+                    add("staffel", "neue Staffel", "Neue Staffel/Fortsetzung eines Titels, den du schon hast")
+                elif x.get("_owned"):
+                    add("neu", "neu in der Season", "Neu in der Season, du hast den Titel schon")
+                elif x.get("_sequel"):
+                    add("staffel", "neue Staffel", "Neue Staffel/Fortsetzung")
+                continue
+            if x.get("_manual"):
+                continue
+            now_dub = x.get("_lang") == "dub" and x.get("_conf") == "ok"
+            was_dub = old.get("lang") == "dub" and old.get("conf") == "ok"
+            if now_dub and not was_dub:
+                text = "Jetzt DUB" + (" (vorher SUB)" if old.get("lang") == "sub" else "")
+                if _why_short(x):
+                    text += ", " + _why_short(x)
+                elif x.get("_via") == "a2y":
+                    text += ", durch Anime2You-News belegt"
+                add("dub", "jetzt DUB", text)
+            elif was_dub and not now_dub:
+                add("undub", "DUB zurueckgenommen", "DUB zurueckgenommen: kein Treffer mehr bei der strengeren Namenspruefung")
+            elif (x.get("_as") in ("dubbed", "planned") and old.get("as") is not None
+                  and old.get("as") != x.get("_as") and not x.get("_as_no")):
+                if x["_as"] == "dubbed":
+                    add("as", "Synchro vorhanden", "AniSearch: deutsche Synchro vorhanden")
+                else:
+                    add("as", "Synchro geplant", "AniSearch: deutsche Synchro geplant")
+        _append_changes(found, now)
+    except Exception as err:
+        log("Aenderungsprotokoll uebersprungen: %s" % err)
+
+def _append_changes(found, now):
+    if not found:
+        return
+    data = _load_changes()
+    events = data.get("events") or []
+    recent = {(e.get("key"), e.get("kind")) for e in events if now - float(e.get("ts") or 0) < 12 * 3600}
+    events += [e for e in found if (e["key"], e["kind"]) not in recent]
+    cutoff = now - _CHANGES_KEEP_DAYS * 86400
+    data["events"] = [e for e in events if float(e.get("ts") or 0) >= cutoff][-_CHANGES_MAX:]
+    _save_changes(data)
+    log("Aenderungsprotokoll: %d neue Eintraege" % len(found))
+
+def _revalidate_news_dubs(saved, media_by_id, corpus):
+    """Nimmt automatisch gesetzte DUB-Markierungen zurueck, die die aktuelle Namenspruefung nicht mehr belegt.
+
+    Gilt nur fuer Markierungen aus News/Anime2You-Suche (oder aeltere ohne Beleg). Deine eigenen
+    Festlegungen und Treffer aus deinen Refract-Listen bleiben unberuehrt.
+    """
+    reverted = []
+    for x in saved:
+        if "_s_idx" not in x or x.get("_manual"):
+            continue
+        if not (x.get("_lang") == "dub" and x.get("_conf") == "ok"):
+            continue
+        if (x.get("_why") or {}).get("src") in ("liste", "manual"):
+            continue
+        media = media_by_id.get(str(x.get("_al_id") or "")) or {}
+        names = []
+        for t in [x.get("_season_title"), x.get("title")] + list(x.get("_names") or []):
+            n = _norm_title(t or "")
+            if len(n) >= 4 and n not in names:
+                names.append(n)
+        supported = _classify_in_news(corpus, _name_variants(names)) == "dub"
+        if not supported and media:
+            supported = _classify_in_news(corpus, _media_check_names(media)) == "dub"
+        if supported:
+            continue
+        x["_lang"], x["_conf"] = "other", "guess"
+        for k in ("_why", "_via"):
+            x.pop(k, None)
+        reverted.append(x.get("_season_title") or x.get("title") or "?")
+        log("DUB zurueckgenommen: '%s' (kein News-Treffer mehr bei der aktuellen Namenspruefung)" % reverted[-1])
+    return reverted
 
 def _reevaluate_saved(saved, corpus):
     """Bewertet lokale Eintraege anhand der aktuellen News neu.
@@ -2140,17 +2703,28 @@ def _reevaluate_saved(saved, corpus):
     """
     changed = False
     for entry in saved:
-        name = _norm_title(entry.get("_season_title") or entry.get("title") or "")
-        cls = _classify_in_news(corpus, [name]) if len(name) >= 4 else None
+        if entry.get("_manual"):        # von dir festgelegt: News duerfen daran nichts aendern
+            continue
+        names = []
+        for t in [entry.get("_season_title"), entry.get("title")] + list(entry.get("_names") or []):   # alle bekannten Namen
+            n = _norm_title(t or "")
+            if len(n) >= 4 and n not in names:
+                names.append(n)
+        cls, why = _classify_in_news_why(corpus, _name_variants(names)) if names else (None, None)
         auto = "_s_idx" in entry
         before = (entry.get("_lang"), entry.get("_conf"))
         if cls == "dub":
             entry["_lang"], entry["_conf"] = "dub", "ok"
+            if why and before != ("dub", "ok"):
+                entry["_why"] = dict(why, src="news")
+                _why_log(entry, entry["_why"])
         elif auto and entry.get("_lang") == "dub" and entry.get("_conf") != "ok":
             # Alt-Eintrag aus der frueheren Artikel-Pauschale: nicht belegt -> zurueckstufen
             entry["_lang"], entry["_conf"] = "other", "guess"
         elif cls == "sub" and entry.get("_lang") in (None, "other", "sub"):
             entry["_lang"], entry["_conf"] = "sub", "ok"
+            if why and before != ("sub", "ok"):
+                entry["_why"] = dict(why, src="news")
         elif auto and "_conf" not in entry:
             entry["_conf"] = "guess"
         changed = changed or before != (entry.get("_lang"), entry.get("_conf"))
@@ -2159,6 +2733,7 @@ def _reevaluate_saved(saved, corpus):
 def _sync_season_background(show_progress=False, force=False):
     """Season-Abgleich: News neu bewerten (immer), AniList-Season neu einlesen (hoechstens taeglich)."""
     saved = _load_local_saved()
+    before_snap = _season_snapshot(saved)
     progress = None
     if show_progress:
         progress = xbmcgui.DialogProgress()
@@ -2179,6 +2754,7 @@ def _sync_season_background(show_progress=False, force=False):
         if not full_due and any("_s_idx" in x and x.get("_match_v") != _MATCH_VERSION for x in saved):
             full_due = True     # alte Zuordnungen pruefen (z. B. BLESS -> falsche Serie)
         if not full_due:
+            _record_season_changes(before_snap, saved)
             return saved
 
         # 2) Voller Abgleich: Refract-Bestand + AniList-Season
@@ -2228,6 +2804,7 @@ def _sync_season_background(show_progress=False, force=False):
         season_ids = {str(m.get("id")) for m in season_media if m.get("id")}
         media_by_id = {str(m.get("id")): m for m in season_media if m.get("id")}
 
+        saved_before = list(saved)      # Rueckfall, falls TMDB gar nicht erreichbar ist
         cur_s_idx = _current_season_idx()
         kept = []
         for x in saved:
@@ -2239,7 +2816,14 @@ def _sync_season_background(show_progress=False, force=False):
                 if x.get("_match_v") != _MATCH_VERSION:
                     continue    # alte Zuordnung (evtl. falsch) -> unten neu zuordnen
                 if season_media and x.get("_al_id") and str(x["_al_id"]) not in season_ids:
-                    continue    # Anime ist nicht mehr in der laufenden/kommenden Season
+                    # Anime ist nicht mehr in der laufenden/kommenden Season: 30 Tage Nachfrist, dann raus
+                    gone = float(x.get("_gone") or 0)
+                    if not gone:
+                        x["_gone"] = gone = time.time()
+                        x["_air"] = "beendet"
+                        x["_end"] = ""
+                    if time.time() - gone >= _SEASON_GRACE_DAYS * 86400:
+                        continue
                 if x.get("_lang") == "other" and not x.get("_owned") \
                         and (cur_s_idx - int(x.get("_s_idx") or cur_s_idx)) >= 2:
                     continue
@@ -2272,19 +2856,30 @@ def _sync_season_background(show_progress=False, force=False):
 
             sites = {(lnk.get("site") or "").lower() for lnk in (media.get("externalLinks") or [])}
             has_de_stream = bool(sites & {"crunchyroll", "netflix", "amazon prime video", "hidive"})
-            lang_mode, conf = _season_lang_for(_classify_in_news(corpus, check_names), has_de_stream)
+            cls_news, why_news = _classify_in_news_why(corpus, check_names)
+            lang_mode, conf = _season_lang_for(cls_news, has_de_stream)
             air, sequel, al_id = _air_text(media), _is_sequel(media), media.get("id")
 
             already = next((x for x in saved if (al_id and str(x.get("_al_id") or "") == str(al_id))
                             or _norm_title(x.get("_season_title") or x.get("title") or "") in check_names), None)
             if already:
                 already["_al_id"], already["_air"], already["_sequel"] = al_id, air, sequel
-                if lang_mode == "dub" or (lang_mode == "sub" and already.get("_lang") in (None, "other")) \
-                        or (lang_mode == "sub" and conf == "ok" and already.get("_conf") == "guess"):
+                already["_end"] = _end_text(media)
+                already.pop("_gone", None)
+                already["_names"] = check_names[:10]
+                if not already.get("_manual") and (
+                        lang_mode == "dub" or (lang_mode == "sub" and already.get("_lang") in (None, "other"))
+                        or (lang_mode == "sub" and conf == "ok" and already.get("_conf") == "guess")):
+                    changed_lang = (already.get("_lang"), already.get("_conf")) != (lang_mode, conf)
                     already["_lang"], already["_conf"] = lang_mode, conf
+                    if cls_news in ("dub", "sub") and why_news and conf == "ok":
+                        already["_why"] = dict(why_news, src="news")
+                        if lang_mode == "dub" and changed_lang:
+                            _why_log(already, already["_why"])
                 continue
             candidates.append({"media": media, "name": display_t, "lang": lang_mode, "conf": conf,
-                               "owned_title": _owned_by_title(check_names)})
+                               "why": why_news if cls_news in ("dub", "sub") else None,
+                               "owned_title": _owned_by_title(check_names), "check_names": check_names[:10]})
 
         # 3) Neue Titel parallel auf TMDB aufloesen (keine Refract-Anfrage pro Titel)
         if candidates:
@@ -2313,13 +2908,20 @@ def _sync_season_background(show_progress=False, force=False):
             if cancelled:
                 _save_local_saved(saved)
                 return saved
+            n_failed = sum(1 for c in candidates if c.get("failed"))
+            if n_failed >= max(3, len(candidates) // 2):
+                log("Season-Sync: abgebrochen, TMDB bei %d von %d Titeln fehlgeschlagen (Key/Netz pruefen). "
+                    "Bisherige Liste bleibt unveraendert." % (n_failed, len(candidates)))
+                return saved_before
 
             for c in candidates:
                 media = c["media"]
                 al_id = media.get("id")
                 common = {"_lang": c["lang"], "_conf": c["conf"], "_s_idx": _media_season_idx(media),
-                          "_al_id": al_id, "_air": _air_text(media), "_sequel": _is_sequel(media),
+                          "_al_id": al_id, "_air": _air_text(media), "_end": _end_text(media), "_sequel": _is_sequel(media),
                           "_match_v": _MATCH_VERSION, "_mal_id": media.get("idMal")}
+                if c.get("why") and c["conf"] == "ok":
+                    common["_why"] = dict(c["why"], src="news")
                 cover = ((media.get("coverImage") or {}).get("large") or "")
                 resolved = c.get("resolved")
                 if not resolved:
@@ -2337,6 +2939,7 @@ def _sync_season_background(show_progress=False, force=False):
                     n_dupe += 1
                     continue
                 resolved.update(common)
+                resolved["_names"] = c.get("check_names") or []
                 saved.append(resolved)
 
         # 4) Besitz markieren und Sprache aus deinen Refract-Listen uebernehmen
@@ -2349,9 +2952,14 @@ def _sync_season_background(show_progress=False, force=False):
             x["_owned"] = owned
             if owned and x.get("_conf") != "ok":
                 if ("tmdb", tid) in dub_set:
-                    x["_lang"], x["_conf"] = "dub", "ok"
+                    x["_lang"], x["_conf"], x["_why"] = "dub", "ok", {"src": "liste", "list": "GER-DUB"}
                 elif ("tmdb", tid) in sub_set:
-                    x["_lang"], x["_conf"] = "sub", "ok"
+                    x["_lang"], x["_conf"], x["_why"] = "sub", "ok", {"src": "liste", "list": "GER-SUB"}
+
+        try:
+            _revalidate_news_dubs(saved, media_by_id, corpus)
+        except Exception as err:
+            log("DUB-Pruefung uebersprungen: %s" % err)
 
         # 5) AniSearch: Zweitmeinung zur deutschen Synchro (nur Hinweis, aendert nie _lang/_conf)
         _apply_anisearch(saved, media_by_id)
@@ -2361,6 +2969,10 @@ def _sync_season_background(show_progress=False, force=False):
             _a2y_confirm_dubs(saved, media_by_id, 3 if progress else 8)
         except Exception as err:
             log("Anime2You-Suche uebersprungen: %s" % err)
+        try:
+            _check_list_dubs(force=force)
+        except Exception as err:
+            log("AniSearch Listen uebersprungen: %s" % err)
 
         if _setting_bool("season_auto_push", False):
             todo = [x for x in saved if _season_push_needed(x, dub_set, sub_set)]
@@ -2378,6 +2990,7 @@ def _sync_season_background(show_progress=False, force=False):
         log("Season-Sync: AniList %d Titel, neu geprueft %d, nicht zugeordnet %d, ausgeblendet %d, "
             "'Nicht interessiert' %d, schon von Hand gemerkt %d, in Liste insgesamt %d"
             % (len(season_media), len(candidates), len(unresolved), n_hidden, n_ign, n_dupe, len(saved)))
+        _record_season_changes(before_snap, saved)
         _save_local_saved(saved)
         _save_json_file(_SEASON_UNRESOLVED_PATH, unresolved)
         if refract_ok and season_media:
@@ -2559,6 +3172,48 @@ def route_search_add(params):
         _save_local_saved(saved)
     xbmcgui.Dialog().notification("Refract Sync", "%s lokal gemerkt!" % hit_title)
 
+_WIDGET_FILTERS = [
+    ("dub", "Neu auf Deutsch (DUB)"),
+    ("sub", "Neu mit deutschem Untertitel (SUB)"),
+    ("sequel", "Neue Staffeln"),
+    ("all", "Alle aus der Season"),
+]
+
+def route_season_widgets(_params):
+    """Ordner fuer die Widget-Auswahl im Skin (Startseite -> Widget -> Add-on -> Refract Sync)."""
+    art = _default_addon_art()
+    for key, label in _WIDGET_FILTERS:
+        add_item(label, {"mode": "seasonwidget", "filter": key}, art=art, is_folder=True)
+    finish_dir(content="files", sort=False)
+
+def route_season_widget(params):
+    """Schnelle Ansicht fuer Widgets: liest nur die gespeicherte Liste (kein Netz, kein Fortschrittsfenster).
+    Aktuell gehalten wird sie vom Hintergrunddienst (alle 12 Stunden) und beim Oeffnen von 'Neue Season'."""
+    flt = params.get("filter") or "all"
+    try:
+        limit = max(1, min(500, int(params.get("limit") or 300)))
+    except ValueError:
+        limit = 300
+    saved = [x for x in _load_local_saved() if "_s_idx" in x]
+    if flt == "dub":
+        saved = [x for x in saved if x.get("_lang") == "dub"]
+    elif flt == "sub":
+        saved = [x for x in saved if x.get("_lang") == "sub"]
+    elif flt == "sequel":
+        saved = [x for x in saved if x.get("_sequel")]
+    # Reihenfolge: erst ohne Bibliothek, dann DUB -> SUB -> Rest ([OFFEN]/[?]), dann neueste Season, dann Titel
+    _lang_rank = {"dub": 0, "sub": 1}
+    saved.sort(key=lambda x: (bool(x.get("_owned")), _lang_rank.get(x.get("_lang"), 2),
+                              -int(x.get("_s_idx") or 0),
+                              (x.get("_season_title") or x.get("title") or "").lower()))
+    try:
+        dub_ids = _get_dub_ids(get_api())
+    except Exception:
+        dub_ids = (set(), set())      # Widget darf nie am Netz haengen
+    for item in saved[:limit]:
+        add_title(item, dub_ids=dub_ids)
+    finish_dir(content="tvshows", sort=False)
+
 def _setting_bool(key, default):
     try:
         return ADDON.getSettingBool(key)
@@ -2688,7 +3343,7 @@ def route_local_fix(params):
         "year": int(year_str) if year_str.isdigit() else 0,
         "ids": {"tmdb": chosen.get("id")}, "_match_v": _MATCH_VERSION,
     })
-    for k in ("_lang", "_conf", "_s_idx", "_al_id", "_air", "_sequel", "_owned", "_mal_id"):
+    for k in ("_lang", "_conf", "_s_idx", "_al_id", "_air", "_end", "_sequel", "_owned", "_mal_id"):
         if k in (unres or {}) and k not in new_entry:
             new_entry[k] = unres[k]
     new_entry.setdefault("_lang", "other")
@@ -2842,13 +3497,11 @@ def route_qr_key(_params):
     dlg = xbmcgui.Dialog()
     got = {}
     def store(key, tmdb=""):
-        got["key"] = key
-        ADDON.setSetting("api_key", key)
-        if tmdb:
-            ADDON.setSetting("tmdb_api_key", tmdb)
-            _TMDB_KEY_CACHE["t"] = 0.0
+        # Nur merken: gespeichert wird unten im Hauptthread, nachdem das Fenster zu ist
+        got["key"], got["tmdb"] = key, tmdb
     try:
         ks = KeyServer(store, host_ip=xbmc.getIPAddress())
+        log("QR-Key: lausche auf Port %d, URL %s (weitere IPs: %s)" % (ks.port, ks.url, ", ".join(ks.ips[1:]) or "-"))
     except Exception as err:
         log("QR-Key: Server nicht startbar: %s" % err)
         dlg.ok("Refract", "Der kleine Server fuer die Eingabe liess sich nicht starten:\n%s" % err)
@@ -2864,8 +3517,11 @@ def route_qr_key(_params):
         dlg.ok("Refract", "QR-Code konnte nicht erzeugt werden: %s" % err)
         return
     ks.start()
-    text = ("Handy im selben WLAN: QR-Code scannen, API-Key einfuegen, absenden.\n"
-            "Oder im Browser oeffnen: %s\nAbbrechen mit Zurueck (laeuft max. 5 Minuten)." % ks.url)
+    text = ("Handy im selben WLAN (nicht mobile Daten/Gast-WLAN): QR-Code scannen, Key einfuegen, absenden.\n"
+            "Oder im Browser oeffnen: %s\n" % ks.url)
+    if ks.alt_urls:
+        text += "Falls nicht erreichbar: %s\n" % "  oder  ".join(ks.alt_urls[:2])
+    text += "Windows: Firewall-Frage fuer Kodi mit 'Privates Netzwerk zulassen' bestaetigen. Zurueck = abbrechen (max. 5 Min.)."
     win = _make_qr_window(qr_png, bg_png, text)
     win.show()
     mon = xbmc.Monitor()
@@ -2885,8 +3541,15 @@ def route_qr_key(_params):
             except Exception:
                 pass
     if got.get("key"):
-        log("QR-Key: API-Key per Handy gespeichert")
-        dlg.notification("Refract", "API-Key gespeichert", xbmcgui.NOTIFICATION_INFO)
+        ok1 = secrets_store.save("api_key", got["key"])
+        ok2 = True
+        if got.get("tmdb"):
+            ok2 = secrets_store.save("tmdb_api_key", got["tmdb"])
+            _TMDB_KEY_CACHE["t"] = 0.0
+        log("QR-Key: gespeichert (Einstellung api_key=%s, tmdb_api_key=%s; zusaetzlich im Profilordner)"
+            % ("ok" if ok1 else "NICHT uebernommen", ("ok" if ok2 else "NICHT uebernommen") if got.get("tmdb") else "-"))
+        msg = "Key gespeichert" + ("" if (ok1 and ok2) else " (Einstellungen zeigen ihn evtl. leer, wird trotzdem benutzt)")
+        dlg.notification("Refract", msg, xbmcgui.NOTIFICATION_INFO)
         xbmc.executebuiltin("Container.Refresh")
 
 def route_kodi_export(_params):
@@ -2894,7 +3557,7 @@ def route_kodi_export(_params):
     from export_engine import KodiExporter
     from sync_engine import KodiLibrary, IDMap
     dlg = xbmcgui.Dialog()
-    key = ADDON.getSettingString("api_key").strip()
+    key = secrets_store.get("api_key")
     if not key:
         dlg.ok("Refract", "Kein API-Key gesetzt (Add-on-Einstellungen).")
         return
@@ -2945,6 +3608,70 @@ def route_kodi_export(_params):
         msg += "\nAbgebrochen - beim naechsten Start geht es dort weiter."
     dlg.ok("Kodi \u2192 Refract", msg)
 
+_GENRE_STATE_PATH = os.path.join(_PROFILE_DIR, "genre_sort.json")
+
+def run_genre_sort(api, interactive=False, max_lookups=300, max_adds=150, cancelled_fn=None, progress_fn=None):
+    """Sortiert Bibliothek + Merkliste in eigene Genre-Listen auf Refract (siehe genre_sort.py)."""
+    from genre_sort import GenreSorter
+    from genre_sort import parse_names
+    def _txt(key, default):
+        v = ADDON.getSetting(key)
+        return default if v is None else v           # leer ist erlaubt (= kein Namensanfang / alle Genres)
+    sorter = GenreSorter(api, fetch_tmdb_json, _GENRE_STATE_PATH, log,
+                         prefix_movies=_txt("genre_prefix", ""), prefix_series=_txt("genre_prefix_series", "Anime "),
+                         series_allow=parse_names(_txt("genre_series_lists", "Isekai, Drama")),
+                         movie_allow=parse_names(_txt("genre_movie_lists", "")),
+                         movie_first=_setting_bool("genre_movie_only_first", True),
+                         anime_movie_list=_txt("genre_anime_movie_list", "Anime Filme"),
+                         cancelled_fn=cancelled_fn, progress_fn=progress_fn)
+    res = sorter.run(max_lookups=max_lookups, max_adds=max_adds)
+    log("Genre-Sortierung: %d Titel, %d neu bewertet, %d eingetragen, %d Listen neu, %d offen%s"
+        % (res["titles"], res["new_genres"], res["added"], res["lists_created"], res["pending"],
+           ", pausiert" if res["paused"] else ""))
+    return res
+
+def route_genre_sort(_params):
+    """Menue: Titel jetzt in Genre-Listen sortieren (mit Fortschritt)."""
+    dlg = xbmcgui.Dialog()
+    key = secrets_store.get("api_key")
+    if not key:
+        dlg.ok("Refract", "Kein API-Key gesetzt (Add-on-Einstellungen).")
+        return
+    if not _tmdb_api_key():
+        dlg.ok("Genre-Listen", "Dafuer wird dein TMDB-API-Key gebraucht (Add-on-Einstellungen).")
+        return
+    if not dlg.yesno("Genre-Listen auf Refract",
+                     "Titel aus deiner Bibliothek und Merkliste kommen in normale Listen: Anime-Serien in "
+                     "Listen wie [B]Anime Isekai[/B] und [B]Anime Drama[/B], Anime-Filme in [B]Anime Filme[/B] und [B]Anime Filme Drama[/B] usw., "
+                     "Filme und andere Serien nach "
+                     "ihrem ersten Genre (z. B. [B]Horror[/B]). Fehlende Listen werden angelegt "
+                     "(Auswahl und Namen in den Einstellungen).\n\n"
+                     "Das kann beim ersten Mal etwas dauern. Jetzt starten?"):
+        return
+    monitor = xbmc.Monitor()
+    prog = xbmcgui.DialogProgress()
+    prog.create("Genre-Listen", "Lese Bibliothek und Merkliste...")
+    def on_progress(done, total, text):
+        prog.update(int(done * 100.0 / max(total, 1)), "%d / %d\n%s" % (done, total, text))
+    try:
+        api = RefractAPI(key, log, max_wait=120)
+        res = run_genre_sort(api, interactive=True, max_lookups=2000, max_adds=2000,
+                             cancelled_fn=lambda: monitor.abortRequested() or prog.iscanceled(),
+                             progress_fn=on_progress)
+    except Exception as err:
+        prog.close()
+        log("Genre-Sortierung fehlgeschlagen: %s" % err)
+        dlg.ok("Genre-Listen", "Fehlgeschlagen: %s" % err)
+        return
+    prog.close()
+    msg = "%d Titel geprueft (davon %d Anime).\n%d Eintraege auf Genre-Listen gesetzt, %d Listen neu angelegt." % (
+        res["titles"], res.get("anime", 0), res["added"], res["lists_created"])
+    if res["failed"]:
+        msg += "\nNicht eintragbar: %d (siehe Log)" % res["failed"]
+    if res["paused"] and res["pending"]:
+        msg += "\nPausiert (Rate-Limit/Abbruch): %d Eintraege folgen beim naechsten Lauf." % res["pending"]
+    dlg.ok("Genre-Listen", msg)
+
 def route_local_del(params):
     """Blendet einen Titel dauerhaft aus 'Neue Season' aus (kommt nicht wieder)."""
     tmdb_id = str(params.get("tmdb") or "")
@@ -2968,12 +3695,20 @@ def _update_season_entries(tmdb_id, updater):
         _save_local_saved(saved)
     return hit
 
+def _remember_previous(x):
+    """Merkt sich den automatischen Stand, damit 'Zuruecksetzen' ihn wiederherstellen kann."""
+    if not x.get("_manual") and "_prev" not in x:
+        x["_prev"] = {"lang": x.get("_lang"), "conf": x.get("_conf")}
+
 def route_confirm_dub(params):
     """Von dir bestaetigt: Titel gilt als [DUB] und wird von News/AniSearch nicht mehr geaendert."""
     tmdb_id = str(params.get("tmdb") or "")
 
     def mark(x):
+        _remember_previous(x)
         x["_lang"], x["_conf"], x["_manual"] = "dub", "ok", True
+        x["_why"] = {"src": "manual"}
+        x.pop("_via", None)
 
     if tmdb_id and _update_season_entries(tmdb_id, mark):
         xbmcgui.Dialog().notification("Refract Sync", "Als DUB bestaetigt")
@@ -2991,13 +3726,212 @@ def route_no_dub(params):
         xbmc.executebuiltin("Container.Refresh")
 
 
+def _why_text(x):
+    """Erklaert, warum ein Season-Titel seinen Status hat (Quelle, Name, Artikel, Satz, gesuchte Namen)."""
+    lang, conf = x.get("_lang") or "other", x.get("_conf")
+    label = {"dub": "DUB", "sub": "SUB", "other": "OFFEN"}.get(lang, lang.upper())
+    label += "" if conf == "ok" or lang == "other" else " (vermutet)"
+    if x.get("_manual"):
+        label += ", von dir festgelegt"
+    lines = ["Status: " + label]
+    w = dict(x.get("_why") or {})
+    recomputed = False
+    names = []
+    for t in [x.get("_season_title"), x.get("title")] + list(x.get("_names") or []):
+        n = _norm_title(t or "")
+        if len(n) >= 4 and n not in names:
+            names.append(n)
+    shown = []
+    for n in names:                       # Skins zeigen CJK-Zeichen oft als Kaestchen
+        clean = "".join(ch for ch in n if ord(ch) < 0x2E80)
+        clean = _re.sub(r"\s+", " ", _re.sub(r"\s*-{2,}\s*", " ", clean)).strip(" -")
+        if len(clean) >= 4 and clean not in shown:
+            shown.append(clean)
+    if not w and lang in ("dub", "sub") and conf == "ok" and not x.get("_manual"):
+        try:      # aeltere Eintraege: mit den gespeicherten News jetzt nachsehen
+            corpus = _build_news_corpus(_load_json_file(_A2Y_NEWS_CACHE_PATH, {}))
+            cls, found = _classify_in_news_why(corpus, _name_variants(names))
+            if found:
+                w, recomputed = dict(found, src="news"), True
+        except Exception as err:
+            log("Warum: Nachpruefung fehlgeschlagen: %s" % err)
+    src = w.get("src")
+    if src == "news":
+        lines.append("Quelle: Anime2You-News" + (" (jetzt neu nachgesehen)" if recomputed else ""))
+    elif src == "a2y":
+        lines.append("Quelle: gezielte Anime2You-Suche")
+    elif src == "liste":
+        lines.append("Quelle: deine Refract-Liste %s (gleiche TMDB-ID)" % (w.get("list") or ""))
+    elif src == "manual":
+        lines.append("Quelle: von dir festgelegt")
+    elif conf != "ok" and lang != "other":
+        lines.append("Quelle: Vermutung (laeuft bei Crunchyroll/Netflix/Amazon/HiDive, aber keine News dazu)")
+    else:
+        lines.append("Quelle: nicht belegt")
+    if w.get("name"):
+        lines.append("Treffer fuer den Namen: \u00bb%s\u00ab" % w["name"])
+    if w.get("headline"):
+        lines.append("Artikel: " + w["headline"])
+    if w.get("link"):
+        lines.append("Link: " + w["link"])
+    if w.get("snippet"):
+        lines.append("Satz: " + w["snippet"])
+    lines.append("")
+    lines.append("Gesuchte Namen: " + (", ".join(shown[:12]) if shown else "-"))
+    asx = x.get("_as")
+    lines.append("AniSearch: " + ({"dubbed": "deutsche Synchro vorhanden", "planned": "deutsche Synchro geplant",
+                                   "paused": "Synchro pausiert", "canceled": "Synchro abgebrochen",
+                                   "none": "keine deutsche Synchro bekannt"}.get(asx) or "nicht zugeordnet"))
+    ids = x.get("ids") or {}
+    lines.append("TMDB-ID: %s | AniList-ID: %s | MAL-ID: %s" % (ids.get("tmdb") or "-", x.get("_al_id") or "-", x.get("_mal_id") or "-"))
+    return "\n".join(lines)
+
+def route_why(params):
+    tmdb_id = str(params.get("tmdb") or "")
+    for x in _load_local_saved():
+        if str((x.get("ids") or {}).get("tmdb") or "") == tmdb_id:
+            xbmcgui.Dialog().textviewer("Warum? - %s" % (x.get("_season_title") or x.get("title") or tmdb_id), _why_text(x))
+            return
+
+def route_list_dubs(_params):
+    """Titel deiner GER-SUB-Liste, bei denen AniSearch eine deutsche Synchro kennt."""
+    art = _default_addon_art()
+    rows = _list_hint_rows()
+    if not rows:
+        add_item("Keine Treffer - die Pruefung laeuft beim naechsten Season-Abgleich", {"mode": "noop"}, art=art)
+    for tid, h in rows[:_LIST_VIEW_MAX]:
+        add_title(_list_hint_item(tid, h), dub_ids=None)
+    if len(rows) > _LIST_VIEW_MAX:
+        add_item("... und %d weitere (Liste ist auf %d Eintraege begrenzt)" % (len(rows) - _LIST_VIEW_MAX, _LIST_VIEW_MAX),
+                 {"mode": "noop"}, art=art)
+    finish_dir(content="tvshows", sort=False)
+
+def _update_list_hints(tid, updater):
+    store = _load_json_file(_LIST_HINTS_PATH, {})
+    if not store:
+        return False
+    updater(store, tid)
+    _save_json_file(_LIST_HINTS_PATH, store)
+    return True
+
+def route_list_dub_no(params):
+    tid = str(params.get("tmdb") or "")
+
+    def upd(store, t):
+        ign = set(store.get("ignored") or [])
+        ign.add(t)
+        store["ignored"] = sorted(ign)
+
+    if tid and _update_list_hints(tid, upd):
+        xbmcgui.Dialog().notification("Refract Sync", "Hinweis ausgeblendet")
+        xbmc.executebuiltin("Container.Refresh")
+
+def route_list_dub_push(params):
+    """Setzt den Titel auf deine GER-DUB-Liste. Von GER-SUB entfernt ihn das Addon nicht."""
+    tid = str(params.get("tmdb") or "")
+    h = ((_load_json_file(_LIST_HINTS_PATH, {}).get("hints") or {}).get(tid))
+    if not h:
+        return
+    dlg = xbmcgui.Dialog()
+    if not dlg.yesno("Refract-Liste", "'%s' auf GER-DUB setzen?\nAuf GER-SUB bleibt der Titel stehen (Entfernen geht nur in Refract)."
+                     % (h.get("title") or tid)):
+        return
+    api = get_api()
+    dub_set, sub_set = _get_dub_ids(api, include_local=False)
+    entry = {"type": h.get("type") or "show", "title": h.get("title") or tid, "ids": {"tmdb": tid}, "_lang": "dub"}
+    res = _push_season_to_refract(api, [entry], dub_set, sub_set)
+    dlg.ok("Refract-Liste", _season_push_summary(res))
+    if res.get("list") or res.get("watchlist"):
+        def upd(store, t):
+            if t in (store.get("hints") or {}):
+                store["hints"][t]["pushed"] = True
+        _update_list_hints(tid, upd)
+        xbmc.executebuiltin("Container.Refresh")
+
+def route_not_dub(params):
+    """Von dir korrigiert: laeuft bei dir nur als SUB. News, Anime2You und AniSearch aendern das nicht mehr."""
+    tmdb_id = str(params.get("tmdb") or "")
+
+    def mark(x):
+        _remember_previous(x)
+        x["_lang"], x["_conf"], x["_manual"], x["_as_no"] = "sub", "ok", True, True
+        x["_why"] = {"src": "manual"}
+        x.pop("_via", None)
+
+    if tmdb_id and _update_season_entries(tmdb_id, mark):
+        xbmcgui.Dialog().notification("Refract Sync", "Als SUB festgelegt")
+        xbmc.executebuiltin("Container.Refresh")
+
+def route_reset_auto(params):
+    """Nimmt deine Festlegung zurueck: Markierung wird wieder automatisch bewertet."""
+    tmdb_id = str(params.get("tmdb") or "")
+
+    def mark(x):
+        prev = x.pop("_prev", None) or {}
+        for k in ("_manual", "_as_no", "_via", "_why"):
+            x.pop(k, None)
+        x["_lang"] = prev.get("lang") or "other"
+        x["_conf"] = prev.get("conf") or "guess"
+
+    if tmdb_id and _update_season_entries(tmdb_id, mark):
+        try:      # sofort mit den gespeicherten News neu bewerten (ohne Netz)
+            saved = _load_local_saved()
+            if _reevaluate_saved(saved, _build_news_corpus(_load_json_file(_A2Y_NEWS_CACHE_PATH, {}))):
+                _save_local_saved(saved)
+        except Exception as err:
+            log("Zuruecksetzen: Neubewertung uebersprungen (%s)" % err)
+        xbmcgui.Dialog().notification("Refract Sync", "Wieder automatisch")
+        xbmc.executebuiltin("Container.Refresh")
+
+def route_season_changes(_params):
+    """Ansicht 'Neu seit letztem Besuch': was sich bei den Season-Titeln geaendert hat."""
+    art = _default_addon_art()
+    data = _load_changes()
+    last_seen = float(data.get("last_seen") or 0)
+    events = sorted(data.get("events") or [], key=lambda e: float(e.get("ts") or 0), reverse=True)
+    current = {str(_season_key(x)): x for x in _load_local_saved() if "_s_idx" in x}
+    if not events:
+        add_item("Noch nichts Neues - Aenderungen erscheinen nach dem naechsten Season-Abgleich",
+                 {"mode": "noop"}, art=art)
+    for ev in events:
+        is_new = float(ev.get("ts") or 0) > last_seen
+        age = _age_text(ev.get("ts"))
+        entry = current.get(str(ev.get("key")))
+        hint = ((_load_json_file(_LIST_HINTS_PATH, {}).get("hints") or {}).get(str(ev.get("tmdb")))
+                if ev.get("kind") == "liste" else None)
+        if hint:
+            add_title(dict(_list_hint_item(str(ev.get("tmdb")), hint), _event_new=is_new,
+                           _event_short="%s, %s" % (ev.get("short") or "", age), _event_short_age=age), dub_ids=None)
+        elif entry:
+            add_title(dict(entry, _event_new=is_new, _event_short="%s, %s" % (ev.get("short") or "", age),
+                           _event_text=ev.get("text") or "", _event_short_age=age), dub_ids=None)
+        else:
+            label = ("[COLOR red][B]NEU[/B][/COLOR] " if is_new else "") + "%s [COLOR gold]· %s, %s[/COLOR]" % (
+                ev.get("title") or "?", ev.get("short") or "", age)
+            add_item(label, {"mode": "noop"}, art=art, info={"mediatype": "tvshow", "title": ev.get("title") or "?",
+                                                           "plot": (ev.get("text") or "") + " (" + age + ")"})
+    data["last_seen"] = time.time()
+    _save_changes(data)
+    finish_dir(content="tvshows", sort=False)
+
+
 ROUTES = {
     "localsaved": route_local_saved,
+    "why": route_why,
+    "listdubs": route_list_dubs,
+    "listdubno": route_list_dub_no,
+    "listdubpush": route_list_dub_push,
+    "seasonchanges": route_season_changes,
+    "notdub": route_not_dub,
+    "resetauto": route_reset_auto,
+    "seasonwidgets": route_season_widgets,
+    "seasonwidget": route_season_widget,
     "localdel": route_local_del,
     "localfix": route_local_fix,
     "confirmdub": route_confirm_dub,
     "nodub": route_no_dub,
     "kodiexport": route_kodi_export,
+    "genresort": route_genre_sort,
     "qrkey": route_qr_key,
     "season2refract": route_season_to_refract,
     "refreshseason": route_refresh_season,
@@ -3012,6 +3946,7 @@ ROUTES = {
     "lists": route_lists,
     "list": route_list,
     "upnext": route_upnext,
+    "rewatch": route_rewatch,
     "preload": route_preload,
     "noop": route_noop,
     "dubnews": route_dub_news,
@@ -3021,21 +3956,30 @@ ROUTES = {
 
 def route_index(_params):
     art = _default_addon_art()
-    if not ADDON.getSettingString("api_key").strip():
+    if not secrets_store.get("api_key"):
         add_item("[COLOR yellow]API-Key per Handy eingeben (QR-Code)[/COLOR]", {"mode": "qrkey"}, art=art)
-    add_item("Verlauf & Poster vorladen (Cache)", {"mode": "preload"}, art=art)
-    add_item("Neue Season", {"mode": "localsaved"}, art=art, is_folder=True)
-    add_item("Kodi \u2192 Refract uebertragen (gesehen)", {"mode": "kodiexport"}, art=art)
+    add_item("Verlauf & Poster vorladen (Cache)", {"mode": "preload"}, art=_menu_art("preload"))
+    if ADDON.getSettingBool("anime_features"):
+        add_item("Neue Season", {"mode": "localsaved"}, art=_menu_art("season"), is_folder=True)
+        n_list = sum(1 for _, h in _list_hint_rows() if h.get("status") == "dubbed")
+        if n_list:
+            add_item("SUB-Liste: Synchro vorhanden [COLOR lime](%d)[/COLOR]" % n_list, {"mode": "listdubs"}, art=_menu_art("season"), is_folder=True)
+        unread = _unread_changes()
+        add_item("Neu seit letztem Besuch" + (" [COLOR red](%d)[/COLOR]" % unread if unread else ""),
+                 {"mode": "seasonchanges"}, art=_menu_art("changes"), is_folder=True)
+        add_item("Neue Season (Widget-Ansichten)", {"mode": "seasonwidgets"}, art=_menu_art("widgets"), is_folder=True)
+    add_item("Genre-Listen auf Refract sortieren", {"mode": "genresort"}, art=_menu_art("genre"))
     add_item("Merkliste", {"mode": "watchlist"}, art=art, is_folder=True)
     add_item("Filme", {"mode": "library", "type": "movie"}, art=art, is_folder=True)
-    add_item("Up Next", {"mode": "upnext"}, art=art, is_folder=True)   
+    add_item("Up Next", {"mode": "upnext"}, art=art, is_folder=True)
+    add_item("Gesehen \u2013 nochmal schauen", {"mode": "rewatch"}, art=art, is_folder=True)   
     add_item("Meine Listen", {"mode": "lists"}, art=art, is_folder=True)
     for status, label in STATUS_LABELS:
         add_item(label, {"mode": "library", "status": status}, art=art, is_folder=True)
     finish_dir(content="files", sort=False)
 
 # Routen ohne Verzeichnis: sie starten etwas oder aendern Daten.
-ACTION_ROUTES = {"play", "sync", "syncshow", "mark", "adddub", "searchadd", "localdel", "localfix", "refreshseason", "kodiexport", "qrkey", "season2refract", "confirmdub", "nodub", "noop"}
+ACTION_ROUTES = {"play", "sync", "syncshow", "mark", "adddub", "searchadd", "localdel", "localfix", "refreshseason", "kodiexport", "genresort", "qrkey", "season2refract", "confirmdub", "nodub", "notdub", "resetauto", "listdubno", "listdubpush", "why", "noop"}
 
 def _close_handle(is_action, ok=True):
     """Schliesst das Plugin-Handle, damit Kodi weder haengt noch einen Fehler zeigt.
