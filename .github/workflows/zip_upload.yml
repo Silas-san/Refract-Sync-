@@ -1,0 +1,43 @@
+name: Build Repo from Uploaded ZIP
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'upload/*.zip'
+
+permissions:
+  contents: write
+
+jobs:
+  build-from-zip:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Repo auschecken
+        uses: actions/checkout@v4
+
+      - name: Hochgeladene ZIP entpacken und in Quellordner kopieren
+        run: |
+          mkdir -p temp_extract
+          unzip -o "upload/*.zip" -d temp_extract
+          if [ -d "temp_extract/plugin.video.refract" ]; then
+            rm -rf plugin.video.refract
+            cp -r temp_extract/plugin.video.refract .
+          fi
+          rm -rf temp_extract upload/*.zip
+
+      - name: Python einrichten
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Repository bauen (zips, addons.xml, md5)
+        run: python3 tools/build_repo.py
+
+      - name: Änderungen auf GitHub speichern
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@https://github.com"
+          git add -A
+          git commit -m "Auto-Update Add-on via ZIP upload" || exit 0
+          git push
