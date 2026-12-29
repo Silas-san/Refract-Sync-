@@ -4,139 +4,127 @@ msgstr ""
 "Language: de_DE\n"
 
 msgctxt "#30001"
-msgid "Refract API-Key (rfk_...)"
-msgstr "Refract API-Key (rfk_...)"
+msgid "Refract API key (rfk_...)"
+msgstr "Refract-API-Key (rfk_...)"
 
 msgctxt "#30002"
-msgid "Hours between automatic syncs"
-msgstr "Stunden zwischen automatischen Synchronisierungen"
+msgid "Hours between syncs"
+msgstr "Stunden zwischen Syncs"
 
 msgctxt "#30003"
-msgid "Pull watched status (Refract to Kodi)"
-msgstr "Gesehen-Status übernehmen (Refract -> Kodi)"
+msgid "Take over watched (Refract to Kodi)"
+msgstr "Gesehen übernehmen (Refract → Kodi)"
 
 msgctxt "#30004"
-msgid "Also unmark episodes in Kodi"
-msgstr "Episoden auch auf „nicht gesehen“ zurücksetzen"
+msgid "Also reset to unwatched"
+msgstr "Auch „nicht gesehen“ übernehmen"
 
 msgctxt "#30005"
-msgid "Scrobble finished plays to Refract"
-msgstr "Beendete Wiedergaben an Refract melden (Kodi -> Refract)"
+msgid "Report watched (Kodi to Refract)"
+msgstr "Gesehenes melden (Kodi → Refract)"
 
 msgctxt "#30006"
-msgid "Play via TMDB Helper"
-msgstr "Wiedergabe über TMDB Helper starten"
+msgid "Play through TMDb Helper"
+msgstr "Wiedergabe über TMDb Helper"
 
 msgctxt "#30007"
-msgid "Hide fully watched items in lists"
-msgstr "Vollständig Gesehenes in Listen ausblenden"
+msgid "Hide watched titles in lists"
+msgstr "Gesehenes in Listen ausblenden"
 
 msgctxt "#30008"
-msgid "Force full sync now"
-msgstr "Komplett-Sync jetzt erzwingen"
+msgid "Run full sync now"
+msgstr "Komplett-Sync jetzt starten"
 
 msgctxt "#30009"
-msgid "Scrobble threshold (percent)"
-msgstr "Als gesehen werten ab Wiedergabeanteil"
+msgid "Count as watched from"
+msgstr "Als gesehen ab"
 
 msgctxt "#30010"
 msgid "Account"
 msgstr "Konto"
 
 msgctxt "#30011"
-msgid "Default player in TMDB Helper (e.g. aniworld.json)"
-msgstr "Standard-Player im TMDB Helper (z. B. aniworld.json)"
+msgid "TMDb Helper player (e.g. aniworld.json)"
+msgstr "TMDb-Helper-Player (z. B. aniworld.json)"
 
 msgctxt "#30012"
-msgid "Also scrobble rewatches"
-msgstr "Erneutes Ansehen (Rewatches) auch melden"
-
-msgctxt "#30013"
-msgid "Use absolute episode numbers for anime"
-msgstr "Absolute Episodennummern für lange Anime nutzen"
-
-msgctxt "#30020"
-msgid "Synchronization"
-msgstr "Synchronisierung"
+msgid "Also report rewatches"
+msgstr "Auch erneutes Ansehen melden"
 
 msgctxt "#30014"
-msgid "Split movies into subfolders (Regular / Anime)"
-msgstr "Filme in Unterordner aufteilen (Normale Filme / Anime)"
+msgid "Split movies: regular / anime"
+msgstr "Filme: Normal / Anime trennen"
 
 msgctxt "#30015"
-msgid "Season list: also show titles I already have (marked)"
-msgstr "Season-Liste: Titel anzeigen, die ich schon habe (markiert)"
+msgid "Season list: show titles I have"
+msgstr "Season: auch vorhandene zeigen"
 
 msgctxt "#30016"
-msgid "AniSearch: show hint when a German dub exists"
-msgstr "AniSearch: Hinweis [DUB?] zeigen, wenn es eine deutsche Synchro gibt"
+msgid "AniSearch: show [DUB?] hint"
+msgstr "AniSearch: [DUB?]-Hinweis"
 
 msgctxt "#30017"
-msgid "AniSearch contact (e-mail, optional)"
-msgstr "AniSearch-Kontakt (E-Mail, optional, für den User-Agent)"
+msgid "AniSearch contact (e-mail)"
+msgstr "AniSearch-Kontakt (E-Mail)"
 
 msgctxt "#30018"
-msgid "Anime2You: search targeted dub news for [DUB?] titles"
-msgstr "Anime2You: gezielt nach Synchro-News zu [DUB?]-Titeln suchen"
+msgid "Anime2You: search dub news"
+msgstr "Anime2You: Synchro-News suchen"
 
 msgctxt "#30019"
-msgid "Season: automatically add confirmed DUB/SUB titles to my Refract list"
-msgstr "Season: bestätigte DUB/SUB-Titel automatisch auf meine Refract-Liste setzen"
+msgid "Auto-add confirmed DUB/SUB to list"
+msgstr "Bestätigte DUB/SUB auf Liste setzen"
 
 msgctxt "#30021"
-msgid "Enter API key with your phone (QR code)"
-msgstr "API-Key per Handy eingeben (QR-Code)"
+msgid "Enter API key by phone (QR)"
+msgstr "API-Key per Handy (QR-Code)"
 
 msgctxt "#30022"
-msgid "TMDB API key (free at themoviedb.org)"
-msgstr "TMDB-API-Key (kostenlos auf themoviedb.org)"
+msgid "TMDB API key"
+msgstr "TMDB-API-Key"
 
 msgctxt "#30023"
-msgid "Keep genre lists on Refract up to date automatically (sort new titles)"
-msgstr "Genre-Listen auf Refract automatisch pflegen (neue Titel werden einsortiert)"
+msgid "Keep genre lists up to date"
+msgstr "Genre-Listen automatisch pflegen"
 
 msgctxt "#30024"
-msgid "Genre lists, movies/other: name prefix (empty = none)"
-msgstr "Genre-Listen Filme/andere Serien: Namensanfang (leer = keiner)"
-
-msgctxt "#30025"
-msgid "Genre lists: use only the first genre per title"
-msgstr "Genre-Listen: nur das erste Genre je Titel verwenden"
+msgid "Prefix: movies / other series"
+msgstr "Namensanfang Filme/Serien"
 
 msgctxt "#30026"
-msgid "Genre lists for anime: which ones (comma-separated, empty = all), e.g. Isekai, Drama"
-msgstr "Genre-Listen für Anime: welche (kommagetrennt, leer = alle), z. B. Isekai, Drama"
+msgid "Anime genres (comma, empty = all)"
+msgstr "Anime-Genres (Komma, leer = alle)"
 
 msgctxt "#30027"
-msgid "Genre lists for movies/other series: which ones (empty = all genres)"
-msgstr "Genre-Listen für Filme/andere Serien: welche (leer = alle Genres)"
+msgid "Movie genres (empty = all)"
+msgstr "Film-Genres (leer = alle)"
 
 msgctxt "#30028"
-msgid "Genre lists for anime: name prefix (e.g. 'Anime ')"
-msgstr "Genre-Listen für Anime: Namensanfang (z. B. 'Anime ')"
+msgid "Prefix: anime lists"
+msgstr "Namensanfang Anime-Listen"
 
 msgctxt "#30029"
-msgid "Movies/other series: only the first genre per title"
-msgstr "Filme/andere Serien: nur das erste Genre je Titel"
+msgid "Movies: only the first genre"
+msgstr "Filme: nur erstes Genre"
 
 msgctxt "#30030"
-msgid "Genre lists: name of the list for anime movies, genres get it as prefix (empty = none)"
-msgstr "Genre-Listen: Name der Anime-Filme-Liste, Genres hängen dahinter (leer = keine)"
+msgid "Anime movie list name"
+msgstr "Name der Anime-Filme-Liste"
 
 msgctxt "#30031"
-msgid "Anime features (new seasons, dub/sub check)"
-msgstr "Anime-Funktionen (Neue Season, Dub/Sub-Abgleich)"
+msgid "Enable anime features"
+msgstr "Anime-Funktionen"
 
 msgctxt "#30032"
-msgid "AniSearch: check the GER-SUB list for new German dubs"
-msgstr "AniSearch: GER-SUB-Liste auf neue deutsche Synchro prüfen"
+msgid "AniSearch: check SUB list"
+msgstr "AniSearch: SUB-Liste prüfen"
 
 msgctxt "#30040"
-msgid "Refract: add to watchlist"
+msgid "[COLOR lime][B]Refract[/B][/COLOR] » Add to watchlist"
 msgstr "[COLOR lime][B]Refract[/B][/COLOR] » Auf Merkliste setzen"
 
 msgctxt "#30041"
-msgid "Refract: add to list"
+msgid "[COLOR gold][B]Refract[/B][/COLOR] » Add to list..."
 msgstr "[COLOR gold][B]Refract[/B][/COLOR] » Auf Liste setzen…"
 
 msgctxt "#30042"
@@ -151,3 +139,270 @@ msgctxt "#30044"
 msgid "Title A-Z"
 msgstr "Titel A–Z"
 
+msgctxt "#30045"
+msgid "Play anime via xStream/AniWorld"
+msgstr "Anime über xStream/AniWorld"
+
+msgctxt "#30046"
+msgid "If xStream fails: TMDb Helper/xVAULT"
+msgstr "Bei Fehlschlag: TMDb Helper/xVAULT"
+
+msgctxt "#30047"
+msgid "Pause before next episode"
+msgstr "Pause vor nächster Folge"
+
+msgctxt "#30048"
+msgid "Click on episode: keep playing season"
+msgstr "Klick auf Folge: Staffel läuft weiter"
+
+msgctxt "#30049"
+msgid "Wait for xStream"
+msgstr "Warten auf xStream"
+
+msgctxt "#30050"
+msgid "Allow rating in context menu"
+msgstr "Bewerten im Kontextmenü erlauben"
+
+msgctxt "#30051"
+msgid "Show dub/sub per episode"
+msgstr "Dub/Sub je Folge anzeigen"
+
+msgctxt "#30053"
+msgid "[COLOR orange][B]Refract[/B][/COLOR] » Rate..."
+msgstr "[COLOR orange][B]Refract[/B][/COLOR] » Bewerten…"
+
+msgctxt "#30054"
+msgid "Check AniWorld for German dubs"
+msgstr "AniWorld: deutsche Synchro prüfen"
+
+msgctxt "#30060"
+msgid "xStream default language"
+msgstr "Sprache bei xStream (Standard)"
+
+msgctxt "#30061"
+msgid "xStream setting"
+msgstr "wie in xStream eingestellt"
+
+msgctxt "#30062"
+msgid "German (dub)"
+msgstr "Deutsch (Dub)"
+
+msgctxt "#30063"
+msgid "Japanese with subtitles (sub)"
+msgstr "Japanisch mit Untertiteln (Sub)"
+
+msgctxt "#30064"
+msgid "Skip opening/ending"
+msgstr "Opening/Ending überspringen"
+
+msgctxt "#30065"
+msgid "Ask (OK = yes)"
+msgstr "Fragen (OK = Ja)"
+
+msgctxt "#30066"
+msgid "Automatic"
+msgstr "Automatisch"
+
+msgctxt "#30067"
+msgid "Opening / ending (AniSkip)"
+msgstr "Opening / Ending (AniSkip)"
+
+msgctxt "#30068"
+msgid "List for regular movies (empty = none)"
+msgstr "Liste für normale Filme (leer = keine)"
+
+msgctxt "#30069"
+msgid "Mark next episode in red"
+msgstr "Nächste Folge rot markieren"
+
+msgctxt "#30070"
+msgid "Notify about new German episodes"
+msgstr "Meldung bei neuen deutschen Folgen"
+
+msgctxt "#30071"
+msgid "Show source of DUB/SUB info in plot"
+msgstr "Quelle der DUB/SUB-Angabe im Plot zeigen"
+
+msgctxt "#30072"
+msgid "Show language and AniWorld status in episode list"
+msgstr "Sprache und AniWorld-Stand in der Folgenliste zeigen"
+
+msgctxt "#30073"
+msgid "Resume partly watched titles"
+msgstr "Angefangene Titel fortsetzen"
+
+msgctxt "#30074"
+msgid "Add missing anime descriptions (aniSearch, else English)"
+msgstr "Fehlende Anime-Beschreibungen ergänzen (aniSearch, sonst Englisch)"
+
+msgctxt "#30075"
+msgid "Up Next: clicking an episode"
+msgstr "Up Next: Klick auf eine Folge"
+
+msgctxt "#30076"
+msgid "opens the season folder"
+msgstr "öffnet den Staffel-Ordner"
+
+msgctxt "#30077"
+msgid "plays the episode directly"
+msgstr "startet die Folge direkt"
+
+msgctxt "#30078"
+msgid "AniWorld: read new episodes, calendar and year lists"
+msgstr "AniWorld: neue Folgen, Kalender und Jahreslisten lesen"
+
+msgctxt "#30079"
+msgid "Put new anime on a Refract list"
+msgstr "Neue Anime auf eine Refract-Liste setzen"
+
+msgctxt "#30080"
+msgid "Name of that list (emoji may be left out)"
+msgstr "Name dieser Liste (ohne Emoji reicht)"
+
+msgctxt "#30081"
+msgid "Warn when Refract announces anime changes"
+msgstr "Warnen, wenn Refract Anime-Änderungen ankündigt"
+
+msgctxt "#30100"
+msgid "General"
+msgstr "Allgemein"
+
+msgctxt "#30101"
+msgid "Playback"
+msgstr "Wiedergabe"
+
+msgctxt "#30102"
+msgid "Anime"
+msgstr "Anime"
+
+msgctxt "#30103"
+msgid "Genre lists"
+msgstr "Genre-Listen"
+
+msgctxt "#30110"
+msgid "Synchronisation"
+msgstr "Synchronisierung"
+
+msgctxt "#30111"
+msgid "Lists"
+msgstr "Listen"
+
+msgctxt "#30112"
+msgid "Watched status"
+msgstr "Gesehen-Status"
+
+msgctxt "#30113"
+msgid "Start playback"
+msgstr "Wiedergabe starten"
+
+msgctxt "#30114"
+msgid "Next episode"
+msgstr "Nächste Folge"
+
+msgctxt "#30115"
+msgid "Ratings"
+msgstr "Bewertung"
+
+msgctxt "#30116"
+msgid "Anime via xStream/AniWorld"
+msgstr "Anime über xStream/AniWorld"
+
+msgctxt "#30117"
+msgid "Anime features"
+msgstr "Anime-Funktionen"
+
+msgctxt "#30118"
+msgid "Dub / sub"
+msgstr "Dub / Sub"
+
+msgctxt "#30119"
+msgid "Genre lists on Refract"
+msgstr "Genre-Listen auf Refract"
+
+msgctxt "#30120"
+msgid "API keys"
+msgstr "API-Schlüssel"
+
+msgctxt "#30250"
+msgid "50 %"
+msgstr "50 %"
+
+msgctxt "#30255"
+msgid "55 %"
+msgstr "55 %"
+
+msgctxt "#30260"
+msgid "60 %"
+msgstr "60 %"
+
+msgctxt "#30265"
+msgid "65 %"
+msgstr "65 %"
+
+msgctxt "#30270"
+msgid "70 %"
+msgstr "70 %"
+
+msgctxt "#30275"
+msgid "75 %"
+msgstr "75 %"
+
+msgctxt "#30280"
+msgid "80 %"
+msgstr "80 %"
+
+msgctxt "#30285"
+msgid "85 %"
+msgstr "85 %"
+
+msgctxt "#30290"
+msgid "90 %"
+msgstr "90 %"
+
+msgctxt "#30295"
+msgid "95 %"
+msgstr "95 %"
+
+msgctxt "#30300"
+msgid "100 %"
+msgstr "100 %"
+
+msgctxt "#30399"
+msgid "Off"
+msgstr "Aus"
+
+msgctxt "#30405"
+msgid "5 seconds"
+msgstr "5 Sekunden"
+
+msgctxt "#30410"
+msgid "10 seconds"
+msgstr "10 Sekunden"
+
+msgctxt "#30415"
+msgid "15 seconds"
+msgstr "15 Sekunden"
+
+msgctxt "#30420"
+msgid "20 seconds"
+msgstr "20 Sekunden"
+
+msgctxt "#30430"
+msgid "30 seconds"
+msgstr "30 Sekunden"
+
+msgctxt "#30445"
+msgid "45 seconds"
+msgstr "45 Sekunden"
+
+msgctxt "#30460"
+msgid "60 seconds"
+msgstr "60 Sekunden"
+
+msgctxt "#30800"
+msgid "[COLOR lime][B]Refract[/B][/COLOR] » Play next (queue)"
+msgstr "[COLOR lime][B]Refract[/B][/COLOR] » Als Nächstes abspielen"
+
+msgctxt "#30801"
+msgid "[COLOR lime][B]Refract[/B][/COLOR]"
+msgstr "[COLOR lime][B]Refract[/B][/COLOR]"

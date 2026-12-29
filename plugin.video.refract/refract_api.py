@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Schlanker Client fuer die Refract-API (https://getrefract.app)."""
 import datetime
+import http.client
 import json
 import time
 import urllib.error
@@ -34,6 +35,8 @@ class RefractAPI:
         if params:
             url += "?" + urllib.parse.urlencode(params)
         attempt = 0
+        # Nach einem Abriss darf nur wiederholt werden, was doppelt nicht schadet
+        repeatable = method in ("GET", "PUT", "DELETE") or "Idempotency-Key" in (extra_headers or {})
         while True:
             attempt += 1
             request = urllib.request.Request(url, method=method)
@@ -80,6 +83,9 @@ class RefractAPI:
                     self.log("Refract: HTTP %s, warte %.0f Sekunden" % (error.code, wait))
                     time.sleep(wait)
                     continue
+                if error.code in (500, 502, 504) and repeatable and attempt < 3:
+                    time.sleep(2 * attempt)
+                    continue
                 problem = {}
                 try:
                     problem = json.loads(error.read().decode("utf-8"))
@@ -90,8 +96,9 @@ class RefractAPI:
                     problem.get("code") or "HTTP_%d" % error.code,
                     problem.get("detail") or problem.get("title") or "",
                 )
-            except urllib.error.URLError as error:
-                if attempt < 3:
+            except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as error:
+                # auch Abriss oder Zeitueberschreitung erst beim Lesen der Antwort
+                if attempt < 3 and (repeatable or isinstance(error, urllib.error.URLError)):
                     time.sleep(2 * attempt)
                     continue
                 raise RefractError(0, "NETWORK", str(getattr(error, "reason", error)))
@@ -332,6 +339,19 @@ class RefractAPI:
         else:
             self._request("DELETE", path)
 
+    @staticmethod
+    def _rating_path(kind, refract_id, season=None, number=None):
+        if kind == "episode":
+            return "/ratings/episodes/%s/%d/%d" % (refract_id, int(season), int(number))
+        return "/ratings/%s/%s" % ("movies" if kind == "movie" else "shows", refract_id)
+
+    def set_rating(self, kind, refract_id, value, season=None, number=None):
+        """Bewertung 1-10 setzen (PUT /ratings/...). Braucht die Berechtigung ratings:write."""
+        self._request("PUT", self._rating_path(kind, refract_id, season, number), body={"value": int(value)})
+
+    def remove_rating(self, kind, refract_id, season=None, number=None):
+        self._request("DELETE", self._rating_path(kind, refract_id, season, number))
+
     def add_to_list(self, list_id, refract_id, title_type="show"):
         """Setzt einen Titel (Serie oder Film) auf eine eigene Liste: PUT /lists/{id}/items/{refract_id}.
 
@@ -370,7 +390,13 @@ class RefractAPI:
         params = {"q": query, "limit": 5}
         if title_type:
             params["type"] = title_type
-        data = self._request("GET", "/search", params=params) or {}
+        try:
+            data = self._request("GET", "/search", params=params) or {}
+        except RefractError as error:
+            if error.status not in (400, 404, 405):
+                raise
+            self.log("Refract-Namenssuche /v1/search?q= nicht verfuegbar (%s) - nur Suche ueber Ids" % error.status)
+            return []
         return data.get("data") or []
 
     def add_to_watchlist(self, refract_id, title_type="show"):
@@ -382,12 +408,40 @@ class RefractAPI:
         headers = {"Idempotency-Key": str(uuid.uuid4())}
         self._request("PUT", "/library/%s" % refract_id, body={"status": "planned"}, extra_headers=headers)
 
+    @staticmethod
+    def _unwrap(data):
+        """Einzelergebnis, auch wenn es in {"data": {...}} steckt."""
+        if isinstance(data, dict) and isinstance(data.get("data"), dict):
+            return data["data"]
+        return data if isinstance(data, dict) else {}
+
     def mark_movie_play(self, refract_id, watched_at=None):
-        # Stabiler Key: gleicher Film am gleichen Tag wird bei Wiederholung nicht doppelt gebucht
-        day = (watched_at or datetime.date.today().isoformat())[:10]
-        headers = {"Idempotency-Key": str(uuid.uuid5(
-            uuid.NAMESPACE_URL, "refract-movie-play:%s:%s" % (refract_id, day)))}
+        """Ein Aufruf eines Films. Antwort: {"result": watched|rewatched|duplicate, "play": {"id": ...}}.
+
+        Ein neuer Schluessel je Aufruf (gegen Doppelte sorgt Refract selbst: 30 Minuten); ein fester
+        Tagesschluessel wuerde nach 'Rueckgaengig' das erneute Eintragen am selben Tag verschlucken.
+        """
+        headers = {"Idempotency-Key": str(uuid.uuid4())}
         body = {"movie_id": refract_id}
         if watched_at:
             body["watched_at"] = watched_at
-        self._request("POST", "/history/movies", body=body, extra_headers=headers)
+        return self._unwrap(self._request("POST", "/history/movies", body=body, extra_headers=headers))
+
+    def remove_movie_play(self, play_id):
+        """Genau diesen einen Aufruf loeschen (DELETE /history/movies/{play_id})."""
+        self._request("DELETE", "/history/movies/%s" % play_id)
+
+    def log_rewatch(self, show_id, season, number, watched_at=None):
+        """Wiederholung einer schon gesehenen Folge: POST /history/rewatches (409 not_watched sonst)."""
+        headers = {"Idempotency-Key": str(uuid.uuid4())}
+        body = {"show_id": show_id, "season": int(season), "number": int(number)}
+        if watched_at:
+            body["watched_at"] = watched_at
+        return self._unwrap(self._request("POST", "/history/rewatches", body=body, extra_headers=headers))
+
+    def remove_rewatch(self, rewatch_id):
+        self._request("DELETE", "/history/rewatches/%s" % rewatch_id)
+
+    def remove_from_list(self, list_id, refract_id):
+        """Titel von einer eigenen Liste nehmen: DELETE /lists/{id}/items/{refract_id}."""
+        self._request("DELETE", "/lists/%s/items/%s" % (list_id, refract_id))

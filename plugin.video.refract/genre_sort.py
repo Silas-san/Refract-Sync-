@@ -62,7 +62,7 @@ class GenreSorter(object):
 
     def __init__(self, api, fetch_tmdb, state_path, log, prefix_movies="", prefix_series="Anime ",
                  movie_first=True, series_allow=None, movie_allow=None, cancelled_fn=None, progress_fn=None,
-                 anime_movie_list="Anime Filme"):
+                 anime_movie_list="Anime Filme", regular_movie_list=""):
         self.api = api
         self.fetch_tmdb = fetch_tmdb
         self.state_path = state_path
@@ -71,6 +71,7 @@ class GenreSorter(object):
         self.prefix_series = prefix_series or ""
         self.movie_first = movie_first
         self.anime_movie_list = (anime_movie_list or "").strip()    # leer = Anime-Filme in keine eigene Liste
+        self.regular_movie_list = (regular_movie_list or "").strip()   # Sammelliste fuer alle Nicht-Anime-Filme
         self.series_allow = series_allow      # None = alle Genres; sonst Menge kleingeschriebener Namen
         self.movie_allow = movie_allow
         self.cancelled = cancelled_fn or (lambda: False)
@@ -163,7 +164,10 @@ class GenreSorter(object):
         names = [g for g in st["g"] if self.movie_allow is None or g.lower() in self.movie_allow]
         if self.movie_first:
             names = names[:1]
-        return [self.prefix_movies + g for g in names]
+        out = [self.prefix_movies + g for g in names]
+        if st.get("k") == "movie" and self.regular_movie_list:
+            out.insert(0, self.regular_movie_list)
+        return out
 
     # ---------- Listen ----------
 
@@ -174,6 +178,12 @@ class GenreSorter(object):
         if cached:
             return cached
         info = existing.get(key)
+        if not info:                      # "Movies" und "Movies " gelten als dieselbe Liste
+            norm = self._norm(name)
+            for k, v in existing.items():
+                if self._norm(k) == norm:
+                    info = v
+                    break
         if info:
             if info["smart"]:
                 self.log("Genre-Sortierung: '%s' ist eine Smart List und kann nicht befuellt werden - uebersprungen" % name)
@@ -185,6 +195,10 @@ class GenreSorter(object):
             self.log("Genre-Sortierung: Liste '%s' angelegt" % name)
             self.state["lists"][key] = lid
         return lid
+
+    @staticmethod
+    def _norm(name):
+        return "".join(ch for ch in (name or "").lower() if ch.isalnum())
 
     def _existing_lists(self):
         out = {}

@@ -145,18 +145,27 @@ class AniSearch:
         return bool((self.cache.get("dubs") or {}).get("data") and (self.cache.get("assoc") or {}).get("data"))
 
     # ---------- Abfrage ----------
+    def as_ids_for_mal(self, mal_id):
+        """aniSearch-IDs zu einer MAL-ID (leer, wenn nicht zugeordnet)."""
+        if not self.ready() or not mal_id:
+            return []
+        return list(self.cache["assoc"]["data"].get(str(mal_id)) or [])
+
+    def status_for_as(self, as_id):
+        """'dubbed' | 'planned' | 'paused' | 'canceled' | 'none' fuer eine aniSearch-ID (None, wenn keine Daten)."""
+        if not self.ready():
+            return None
+        return self.cache["dubs"]["data"].get(str(as_id)) or "none"
+
     def status_for_mal(self, mal_id):
         """'dubbed' | 'planned' | 'paused' | 'canceled' | 'none' (AniSearch kennt keine deutsche Synchro)
         oder None (MAL-ID ist bei AniSearch nicht zugeordnet: unbekannt)."""
-        if not self.ready() or not mal_id:
-            return None
-        ids = self.cache["assoc"]["data"].get(str(mal_id))
+        ids = self.as_ids_for_mal(mal_id)
         if not ids:
             return None
-        dubs = self.cache["dubs"]["data"]
         best = "none"
         for aid in ids:
-            st = dubs.get(str(aid)) or "none"
+            st = self.status_for_as(aid)
             if _RANK[st] > _RANK[best]:
                 best = st
         return best
