@@ -39,6 +39,40 @@ def _ts(entry):
     return float(entry.get("ts") or 0) if isinstance(entry, dict) else 0.0
 
 
+_TOMB_KEEP = 7 * 86400                                # laenger laeuft kein Abgleich
+
+
+def _read(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def delete_json(path, keys):
+    """Loescht Eintraege und merkt sich den Zeitpunkt, damit ein aelterer Stand sie nicht zurueckholt."""
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    lock = path + ".lock"
+    if not _lock(lock):
+        return False
+    try:
+        now = time.time()
+        tomb = {k: t for k, t in _read(path + ".deleted").items() if now - t < _TOMB_KEEP}
+        tomb.update({k: now for k in keys})
+        write_json(path + ".deleted", tomb)
+        disk = _read(path)
+        for key in keys:
+            disk.pop(key, None)
+        write_json(path, disk)
+        return True
+    finally:
+        try:
+            os.remove(lock)
+        except OSError:
+            pass
+
+
 def merge_json(path, mine, trim=None):
     """Mischt 'mine' in die Datei: je Schluessel gewinnt der neuere Eintrag (Feld 'ts')."""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
@@ -46,12 +80,11 @@ def merge_json(path, mine, trim=None):
     if not _lock(lock):
         return False
     try:
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                disk = json.load(f)
-        except Exception:
-            disk = {}
+        disk = _read(path)
+        tomb = _read(path + ".deleted")
         for key, entry in list(mine.items()):
+            if key in tomb and _ts(entry) <= tomb[key]:
+                continue                              # wurde danach geloescht
             if key not in disk or _ts(entry) >= _ts(disk[key]):
                 disk[key] = entry
         if trim:

@@ -2877,6 +2877,9 @@ def route_upnext(_params):
                     ([("Sprache f\u00fcr diese Serie (Dub/Sub)", "RunPlugin(%s)" % build_url(
                         {"mode": "setlang", "tmdb_id": str(ids.get("tmdb"))}))]
                      if meta.get("is_anime") and _setting_bool("anime_via_xstream", False) else []) +
+                    ([("AniWorld f\u00fcr diesen Titel neu pr\u00fcfen", "RunPlugin(%s)" % build_url(
+                        {"mode": "awrecheck", "tmdb": str(ids.get("tmdb")), "title": title_of(show)}))]
+                     if meta.get("is_anime") and ids.get("tmdb") and _aw_enabled() else []) +
                     [("Als gesehen markieren (Refract)",
                       "RunPlugin(%s)" % build_url(mark_params))],
         )
@@ -6710,13 +6713,13 @@ def _recheck_aniworld(tid, title):
     slug = (slugs[0] if isinstance(slugs, list) and slugs else slugs) or (entry or {}).get("slug") or ""
     if slug:
         ep_cache = _load_eplang()
-        for k in [k for k, v in ep_cache.items() if k.startswith(slug + "|") and "dub" not in (v.get("c") or [])]:
-            ep_cache.pop(k, None)
-        _save_eplang(ep_cache)
+        gone = [k for k, v in ep_cache.items() if k.startswith(slug + "|") and "dub" not in (v.get("c") or [])]
+        store.delete_json(_EPLANG_PATH, gone)
     if entry:
         entry["next"], entry["nm"] = 0, 1
         if not entry.get("total"):
             cache.pop(tid, None)
+            store.delete_json(_AW_DUB_PATH, [tid])  # auch in der Datei loeschen
     progress = xbmcgui.DialogProgress()
     progress.create("AniWorld", "Pr\u00fcfe %s ..." % title)
     try:
@@ -6731,6 +6734,13 @@ def _recheck_aniworld(tid, title):
     else:
         text = "Nicht auf AniWorld gefunden"
     xbmcgui.Dialog().ok(title, text)
+
+def route_awrecheck(params):
+    """Aus Up Next: AniWorld-Stand dieser Serie sofort neu holen und die Ansicht neu laden."""
+    tid = str(params.get("tmdb") or "")
+    if tid:
+        _recheck_aniworld(tid, params.get("title") or "Serie")
+        xbmc.executebuiltin("Container.Refresh")
 
 def route_conflict_fix(params):
     tid, kind = str(params.get("tmdb") or ""), params.get("kind") or ""
@@ -6973,6 +6983,27 @@ def _news_get(url):
         return None
     return _http_text(url, timeout=15, xhr=url == aniworld_news.CAL_URL)     # Seiten wie im Browser laden
 
+_AW_EXTRAS_KEEP = 120 * 86400       # Filme/Specials bleiben laenger als die 7 Tage der Folgenliste
+
+def _news_part(r):
+    """'Film 2', 'Special 3' oder 'S01E04'."""
+    if r.get("s") == 0:
+        return "%s %d" % ("Film" if r.get("film") else "Special", r["e"])
+    return "S%02dE%02d" % (r["s"], r["e"])
+
+def _collect_extras(store):
+    """Neue Filme/Specials/OVAs (Staffel 0) aus 'Neue Episoden' merken."""
+    now = time.time()
+    kept = {}
+    for r in (store.get("extras") or []) + [dict(x) for x in store.get("news") or []
+                                            if x.get("s") == 0 and x.get("lang") in ("dub", "sub")]:
+        key = "%s|%s|%s" % (_news_key(r), r.get("film") or "", r.get("lang"))
+        old = kept.get(key)
+        r["found"] = (old or r).get("found") or now
+        if now - r["found"] < _AW_EXTRAS_KEEP:
+            kept[key] = r
+    store["extras"] = sorted(kept.values(), key=lambda r: r["found"])[-200:]
+
 def _news_fetch(store):
     """Neue Folgen und Kalender lesen; False = ging nicht (Bremse, offline, Seite umgebaut)."""
     try:
@@ -6987,6 +7018,7 @@ def _news_fetch(store):
         log("AniWorld 'Neue Episoden': nichts erkannt (Seite umgebaut?)")
         return False
     store["news"], store["ts"] = news, time.time()
+    _collect_extras(store)
     try:
         text = _news_get(aniworld_news.CAL_URL)
         if text is not None:
@@ -7161,7 +7193,7 @@ def _news_dub_checks(todo, rows, smap, own, previous, data_ts, limit=15):
     return done
 
 def _news_short(rows):
-    return _short_names(["%s S%02dE%02d (%s)" % (r["title"], r["s"], r["e"], "Dub" if r["lang"] == "dub" else "Sub")
+    return _short_names(["%s %s (%s)" % (r["title"], _news_part(r), "Dub" if r["lang"] == "dub" else "Sub")
                          for r in rows])
 
 def _aw_list_name():
@@ -7381,6 +7413,7 @@ def route_awnews(params):
         count = sum(1 for q in store.get("new_anime") or [] if time.time() - float(q.get("ts") or 0) < 14 * 86400)
         add_item("Neue Anime (Jahresliste)" + (" (%d)" % count if count else ""), {"mode": "awneu"}, art=art, is_folder=True)
         add_item("Nur meine Serien", {"mode": "awnews", "mine": "1"}, art=art, is_folder=True)
+        add_item("Neue Filme & Specials", {"mode": "awextras"}, art=art, is_folder=True)
     since = time.time() - 7 * 86400
     rows = sorted((r for r in store.get("news") or [] if r.get("lang") in ("dub", "sub")
                    and (not r.get("ts") or r["ts"] >= since)), key=lambda r: -(r.get("ts") or 0))
@@ -7400,12 +7433,12 @@ def route_awnews(params):
         if only_mine and not mine:
             continue
         tag = "[COLOR lime][B]DUB[/B][/COLOR]" if r["lang"] == "dub" else "[COLOR cyan]SUB[/COLOR]"
-        label = "[COLOR gold]%s[/COLOR]  %s%s  S%02dE%02d  %s" % (
-            _news_when(r.get("ts")), "* " if mine else "", r["title"], r["s"], r["e"], tag)
+        label = "[COLOR gold]%s[/COLOR]  %s%s  %s  %s" % (
+            _news_when(r.get("ts")), "* " if mine else "", r["title"], _news_part(r), tag)
         if (r["s"], r["e"]) == (1, 1):
             label += "  [COLOR orange]NEU[/COLOR]"
         item_art, meta = _news_art(art, tid, covers.get(r["slug"]))
-        plot = "%s - Staffel %d, Folge %d - %s" % (_news_when(r.get("ts")), r["s"], r["e"],
+        plot = "%s - %s - %s" % (_news_when(r.get("ts")), _news_part(r),
                                                    "Deutsch (Dub)" if r["lang"] == "dub" else "Deutsch untertitelt (Sub)")
         if meta.get("plot"):
             plot += "\n\n" + meta["plot"]
@@ -7428,6 +7461,32 @@ def route_awnews(params):
     add_item("[COLOR gray]Jetzt neu laden[/COLOR]", {"mode": "awnewsload"}, art=art)
     finish_dir(content="videos", sort=False)
     _save_json_file(_AW_NEWS_SEEN_PATH, {"ts": time.time()})
+
+def route_awextras(_params):
+    """Neue Filme/Specials/OVAs auf AniWorld; deine Serien stehen oben und sind mit * markiert."""
+    art = _default_addon_art()
+    aw_news_refresh(process=False)
+    store = _news_store()
+    _collect_extras(store)
+    _news_save(store)
+    smap = _news_slug_map()
+    own = _own_show_ids()
+    rows = sorted(store.get("extras") or [],
+                  key=lambda r: (smap.get(r["slug"]) not in own, -(r.get("ts") or r.get("found") or 0)))
+    if not rows:
+        add_item("Noch keine neuen Filme oder Specials gesehen - ab jetzt werden sie gesammelt", {"mode": "noop"}, art=art)
+    for r in rows:
+        tid = smap.get(r["slug"])
+        tag = "[COLOR lime][B]DUB[/B][/COLOR]" if r["lang"] == "dub" else "[COLOR cyan]SUB[/COLOR]"
+        label = "[COLOR gold]%s[/COLOR]  %s%s  %s  %s" % (
+            _news_when(r.get("ts") or r.get("found"), clock=False), "* " if tid in own else "",
+            r["title"], _news_part(r), tag)
+        item_art, meta = _news_art(art, tid, None)
+        target = ({"mode": "seasons", "tmdb_id": tid, "title": r["title"]} if tid
+                  else {"mode": "awopen", "slug": r["slug"], "title": r["title"]})
+        add_item(label, target, is_folder=True, art=item_art,
+                 info={"mediatype": "video", "title": label, "plot": meta.get("plot") or r["title"]})
+    finish_dir(content="videos", sort=False)
 
 def route_awneu(_params):
     """Anime, die neu in den Jahreslisten aufgetaucht sind."""
@@ -8019,6 +8078,7 @@ ROUTES = {
     "week": route_week,
     "awnews": route_awnews,
     "awneu": route_awneu,
+    "awextras": route_awextras,
     "awopen": route_awopen,
     "awlistadd": route_awlistadd,
     "awnewsload": route_awnewsload,
@@ -8071,6 +8131,7 @@ ROUTES = {
     "resumedrop": route_resume_drop,
     "conflicts": route_conflicts,
     "conflictfix": route_conflict_fix,
+    "awrecheck": route_awrecheck,
     "setupcheck": route_setup_check,
 }
 
@@ -8119,7 +8180,7 @@ def route_index(_params):
     finish_dir(content="files", sort=False)
 
 # Routen ohne Verzeichnis: sie starten etwas oder aendern Daten.
-ACTION_ROUTES = {"awhide", "awassign", "ctxmore", "qadd", "qstart", "qitem", "qclear", "status", "backup", "restore", "waitadd", "waitdel", "recap", "play", "playfrom", "playprev", "setslug", "setlang", "sync", "syncshow", "mark", "adddub", "searchadd", "localdel", "localfix", "refreshseason", "kodiexport", "genresort", "awfull", "awlistadd", "awnewsload", "awmissing", "snapshot", "qrkey", "season2refract", "confirmdub", "nodub", "notdub", "resetauto", "listdubno", "listdubpush", "why", "noop", "markundo", "resumedrop", "conflictfix", "setupcheck"}
+ACTION_ROUTES = {"awrecheck", "awhide", "awassign", "ctxmore", "qadd", "qstart", "qitem", "qclear", "status", "backup", "restore", "waitadd", "waitdel", "recap", "play", "playfrom", "playprev", "setslug", "setlang", "sync", "syncshow", "mark", "adddub", "searchadd", "localdel", "localfix", "refreshseason", "kodiexport", "genresort", "awfull", "awlistadd", "awnewsload", "awmissing", "snapshot", "qrkey", "season2refract", "confirmdub", "nodub", "notdub", "resetauto", "listdubno", "listdubpush", "why", "noop", "markundo", "resumedrop", "conflictfix", "setupcheck"}
 
 def _close_handle(is_action, ok=True):
     """Schliesst das Plugin-Handle, damit Kodi weder haengt noch einen Fehler zeigt.

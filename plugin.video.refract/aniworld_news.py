@@ -94,6 +94,8 @@ def parse_new_episodes(page):
         title = html.unescape(re.sub(r"<[^>]+>", "", link.group(2))).strip()
         out.append({"slug": slug, "s": season, "e": episode, "title": title or slug, "lang": lang,
                     "ts": _stamp(when.group(1), when.group(2)) if when else None})
+        if "/filme/" in link.group(1):
+            out[-1]["film"] = True             # /filme/film-N, sonst waere es nicht von Staffel 0 zu trennen
     return out
 
 
