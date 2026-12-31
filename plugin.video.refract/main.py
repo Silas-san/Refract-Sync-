@@ -127,7 +127,8 @@ def _save_tmdb_cache():
         for key, entry in list(_TMDB_CACHE.items()):
             old = disk.get(key)
             # Platte gewinnt, ausser dort steht nichts oder nur ein Fehlschlag/unvollstaendiger Eintrag
-            if old is None or "_miss" in old or ("is_anime" not in old and "is_anime" in entry):
+            if (old is None or "_miss" in old or ("is_anime" not in old and "is_anime" in entry)
+                    or ("date" not in old and "date" in entry)):
                 disk[key] = entry
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(disk, f)
@@ -191,6 +192,8 @@ def _tmdb_meta_from_data(data, img_base):
         "plot": data.get("overview") or "",
         "rating": float(data.get("vote_average") or 0),
         "is_anime": (16 in genres) and is_asian,
+        "runtime": int(data.get("runtime") or 0),     # Minuten (nur Filme), fuer 'Endet um'
+        "date": data.get("first_air_date") or data.get("release_date") or "",  # Erstauffuehrung
     }
 
 def _fetch_tmdb_meta(kind, tmdb_id):
@@ -217,7 +220,8 @@ def prefetch_tmdb(items, default_type="show"):
         key = _tmdb_key(title_type, tmdb_id)
         entry = cache.get(key)
         is_miss = isinstance(entry, dict) and "_miss" in entry
-        usable = isinstance(entry, dict) and not is_miss and "is_anime" in entry
+        usable = (isinstance(entry, dict) and not is_miss and "is_anime" in entry
+                  and "date" in entry)
         fresh_miss = is_miss and _tmdb_is_miss(entry)
         if key in wanted or usable or fresh_miss:
             continue
@@ -238,6 +242,8 @@ def prefetch_tmdb(items, default_type="show"):
             except Exception as error:
                 code = getattr(error, "code", None)
                 log("TMDB-Abruf %s fehlgeschlagen: %s" % (key, error))
+                if "is_anime" in (cache.get(key) or {}):
+                    continue                         # vorhandenes Cover behalten
                 cache[key] = {"_miss": time.time(), "code": code}
             _TMDB_DIRTY = True
     log("TMDB: %d Titel in %.1f s nachgeladen" % (len(wanted), time.time() - started))
@@ -254,7 +260,8 @@ def get_tmdb_meta(title_type, tmdb_id):
     key = "%s_%s" % (kind, tmdb_id)
     cache = _load_tmdb_cache()
     entry = cache.get(key)
-    if isinstance(entry, dict) and "_miss" not in entry and "is_anime" in entry:
+    if (isinstance(entry, dict) and "_miss" not in entry and "is_anime" in entry
+            and "date" in entry):
         return entry
     if isinstance(entry, dict) and "_miss" in entry and _tmdb_is_miss(entry):
         return {}
@@ -308,6 +315,7 @@ def apply_video_info(listitem, info, unique_ids=None):
         text_setters = {
             "mediatype": tag.setMediaType, "title": tag.setTitle, "plot": tag.setPlot,
             "tvshowtitle": tag.setTvShowTitle, "aired": tag.setFirstAired,
+            "premiered": tag.setPremiered,
             "tagline": tag.setTagLine, "mpaa": tag.setMpaa,
         }
         for key, value in info.items():
@@ -320,6 +328,14 @@ def apply_video_info(listitem, info, unique_ids=None):
                 tag.setYear(int(value))
             elif key == "playcount":
                 tag.setPlaycount(int(value))
+            elif key == "duration":
+                tag.setDuration(int(value))
+            elif key == "genre":
+                tag.setGenres(list(value))
+            elif key == "studio":
+                tag.setStudios(list(value))
+            elif key == "country":
+                tag.setCountries(list(value))
             elif key == "season":
                 tag.setSeason(int(value))
             elif key == "episode":
@@ -722,6 +738,10 @@ def add_title(item, dub_ids=None):
         display_name += " [COLOR lime]\u00b7 Dub %s[/COLOR]" % aw_short
 
     meta = get_tmdb_meta(title_type, tmdb_id)
+    if not item.get("_lang") and meta.get("is_anime") is False:
+        dub_ids = None                              # Realfilm/-serie: kein DUB/SUB-Zeichen
+        for tag in ("[COLOR lime][B][DUB][/B][/COLOR] ", "[COLOR cyan][B][SUB][/B][/COLOR] "):
+            display_name = display_name.replace(tag, "")
     art = {}
     if meta.get("poster"):
         art["poster"] = art["thumb"] = art["icon"] = meta["poster"]
@@ -749,9 +769,11 @@ def add_title(item, dub_ids=None):
         else:
             status = "OFFEN"
         color = {"GER DUB": "lime", "GER SUB": "cyan", "DUB vermutet": "lime"}.get(status, "khaki")
-        info["tagline"] = "[COLOR %s][B]%s[/B][/COLOR] [COLOR gray]\u00b7 %s%s[/COLOR]" % (
-            color, status, "Film" if mediatype == "movie" else "Serie",
-            (" \u00b7 " + (_grace_text(item) or item["_end"])) if (item.get("_gone") or item.get("_end")) else "")
+        info["mpaa"] = "[COLOR %s]%s[/COLOR]" % (color, status)
+        extra = item.get("_air") or ""
+        if item.get("_gone") or item.get("_end"):
+            extra = " \u00b7 ".join(x for x in (extra, _grace_text(item) or item.get("_end")) if x)
+        info["tagline"] = "%s%s" % (raw_name, "  [COLOR gray]\u00b7 %s[/COLOR]" % extra if extra else "")
         if item.get("_event_text"):
             notes.append(item["_event_text"] + (" (" + item["_event_short_age"] + ")" if item.get("_event_short_age") else ""))
         if item.get("_manual"):
@@ -760,8 +782,6 @@ def add_title(item, dub_ids=None):
             notes.append("In deiner Bibliothek/Refract-Liste")
         if item.get("_sequel"):
             notes.append("Neue Staffel/Fortsetzung")
-        if item.get("_air"):
-            notes.append(item["_air"])
         if item.get("_gone") and _keep_until_handled(item):
             notes.append("Season beendet, bleibt aber in der Liste, bis du den Titel speicherst oder aussortierst")
         elif item.get("_gone"):
@@ -784,14 +804,23 @@ def add_title(item, dub_ids=None):
         k_set = {(k, str(ids[k])) for k in ("refract", "tmdb", "tvdb") if ids.get(k) is not None}
         word = "GER DUB" if (k_set & d_set) else "GER SUB" if (k_set & s_set) else ""
         if word:
-            info["tagline"] = "[COLOR %s][B]%s[/B][/COLOR]" % ("lime" if word.endswith("DUB") else "cyan", word)
+            info["mpaa"] = "[COLOR %s]%s[/COLOR]" % ("lime" if word.endswith("DUB") else "cyan", word)
             try:
-                src_note = " (Quelle: deine Refract-Liste)" if ADDON.getSettingBool("plot_source") else ""
+                if ADDON.getSettingBool("plot_source"):
+                    info["plot"] = ("%s\n\nQuelle: deine Refract-Liste" % (info.get("plot") or "")).strip()
             except Exception:
-                src_note = ""
-            info["plot"] = "%s%s\n\n%s" % (word, src_note, info.get("plot") or "")
+                pass
+    info.setdefault("tagline", raw_name)               # laufende Zeile: immer der volle Titel
+    if meta.get("date"):
+        info["aired"] = info["premiered"] = meta["date"]
+    if title_type == "movie" and tmdb_id:
+        state = (_load_json_file(_MOVIE_DUB_PATH, {}).get(str(tmdb_id)) or {}).get("state")
+        if state in _MOVIE_DUB_WORDS:
+            info["plot"] = "%s\n%s" % (_MOVIE_DUB_WORDS[state], info.get("plot") or "")
     if aw_long:
         info["plot"] = "AniWorld Dub: %s\n\n%s" % (aw_long, info.get("plot") or "")
+    if title_type == "movie" and meta.get("runtime"):
+        info["duration"] = int(meta["runtime"]) * 60        # sonst zeigt 'Endet um' die aktuelle Uhrzeit
     if item.get("year"):
         info["year"] = int(item["year"])
     if meta.get("rating"):
@@ -2777,6 +2806,111 @@ def _upnext_cached(api):
             return cached["entries"]
         raise
 
+def _pick_logo(images):
+    """Schriftzug (Clearlogo) einer Serie: deutsch, sonst englisch, sonst ohne Sprache; kein SVG."""
+    logos = [x for x in (images or {}).get("logos") or [] if str(x.get("file_path") or "").endswith(".png")]
+    for lang in ("de", "en", None):
+        for x in logos:
+            if x.get("iso_639_1") == lang:
+                return "https://" + "image." + "tmdb.org" + "/t/p/w500" + x["file_path"]
+    return ""
+
+def _season_counts(tmdb_ids):
+    """Folgenzahl je Staffel und letzte ausgestrahlte Folge (TMDB), 12 Stunden gemerkt."""
+    path = os.path.join(_PROFILE_DIR, "season_counts.json")
+    cache = _load_json_file(path, {})
+    now = time.time()
+    wanted = sorted({str(t) for t in tmdb_ids if t and ("first" not in (cache.get(str(t)) or {})
+                                                        or now - float(cache[str(t)].get("ts") or 0) > 12 * 3600)})
+    if wanted:
+        def load(tid):
+            try:
+                data = fetch_tmdb_json("tv/%s?append_to_response=images&include_image_language=de,en,null" % tid)
+            except Exception as error:
+                log("Folgenzahl %s: %s" % (tid, error))
+                return tid, None
+            last = data.get("last_episode_to_air") or {}
+            return tid, {"ts": now, "seasons": {str(x.get("season_number")): x.get("episode_count") or 0
+                                                for x in data.get("seasons") or []},
+                         "last": [last.get("season_number") or 0, last.get("episode_number") or 0],
+                         "logo": _pick_logo(data.get("images")),
+                         "first": data.get("first_air_date") or "",
+                         "runtime": ((data.get("episode_run_time") or [0])[0] or last.get("runtime") or 0)}
+        from concurrent.futures import ThreadPoolExecutor
+        fresh = {}
+        with ThreadPoolExecutor(max_workers=min(_TMDB_WORKERS, len(wanted))) as pool:
+            for tid, row in pool.map(load, wanted):
+                if row and row["seasons"]:
+                    fresh[tid] = row
+        if fresh:
+            cache.update(fresh)
+            _save_merged(path, fresh)
+    return cache
+
+def _remaining(row, season, number):
+    """(Text fuer die Folge, Folgen in spaeteren Staffeln) - ('', 0) wenn unbekannt."""
+    counts = {int(k): int(v or 0) for k, v in ((row or {}).get("seasons") or {}).items() if int(k) > 0}
+    total = counts.get(season) or 0
+
+    def position(s, n):                          # manche Anime zaehlen ueber die Staffeln durch
+        if 1 <= n <= counts.get(s, 0):
+            return n
+        n -= sum(v for k, v in counts.items() if k < s)
+        return n if 1 <= n <= counts.get(s, 0) else 0
+
+    pos = position(season, number)
+    if not pos:
+        return "", 0
+    last_s, last_n = (row.get("last") or [0, 0])
+    aired = total
+    if last_s == season:
+        aired = position(season, last_n) or total
+    elif last_s and last_s < season:
+        aired = 0
+    later = sum(v for k, v in counts.items() if season < k <= last_s)
+    if last_s > season and last_s in counts:     # laufende spaetere Staffel: nur Erschienenes
+        later -= counts[last_s] - (position(last_s, last_n) or counts[last_s])
+    text = "Folge %d/%d" % (pos, total)
+    left = max(aired, pos) - pos + 1
+    if pos == total:
+        text += ", letzte der Staffel"
+    elif aired < total:
+        text += ", %d da, %d kommen" % (left, total - max(aired, pos))
+    else:
+        text += ", noch %d" % left
+    return text, max(later, 0)
+
+_SKINTEST_PATH = os.path.join(_PROFILE_DIR, "skintest.on")
+
+def _ruler(name, length=90):
+    """'NAME 10--------20--------30...' : an der letzten sichtbaren Zahl liest man die Laenge ab."""
+    text = name + " "
+    while len(text) < length:
+        mark = str(len(text) // 10 * 10 + 10)
+        text += "-" * max(1, int(mark) - len(text) - len(mark)) + mark
+    return text
+
+def route_skintest(_params):
+    if os.path.exists(_SKINTEST_PATH):
+        os.remove(_SKINTEST_PATH)
+        text = "Testeintrag ist aus."
+    else:
+        os.makedirs(_PROFILE_DIR, exist_ok=True)
+        open(_SKINTEST_PATH, "w").close()
+        text = ("Testeintrag ist an: Er steht ganz vorne in Up Next.\nKodi neu starten, ihn anw\u00e4hlen und "
+                "fotografieren. Danach hier wieder ausschalten.")
+    xbmcgui.Dialog().ok("Refract Skin-Test", text)
+    xbmc.executebuiltin("Container.Refresh")
+
+def _add_skintest_item():
+    art = _default_addon_art()
+    add_item(_ruler("LABEL"), {"mode": "noop"}, art=art, info={
+        "mediatype": "episode", "title": _ruler("TITEL"), "tvshowtitle": _ruler("SERIE"),
+        "tagline": _ruler("TAGLINE"),
+        "plot": "\n".join(_ruler("ZEILE%d" % i) for i in (1, 2, 3, 4)),
+        "mpaa": "MPAA noch 23", "genre": ["GENRE1", "GENRE2"], "studio": ["STUDIO"], "country": ["LAND"],
+        "year": 1999, "rating": 6.0, "duration": 42 * 60, "season": 7, "episode": 77, "aired": "1999-09-09"})
+
 def route_upnext(_params):
     api = get_api()
     # Up Next zeigt per Definition nur Unabgeschlossenes - unabhaengig von 'Gesehenes ausblenden'
@@ -2786,6 +2920,9 @@ def route_upnext(_params):
     dub_set, sub_set = _get_dub_ids(api)
     entries = _upnext_cached(api)
     prefetch_tmdb([{"ids": (e.get("show") or e).get("ids") or {}, "type": "show"} for e in entries])
+    season_counts = _season_counts([((e.get("show") or e).get("ids") or {}).get("tmdb") for e in entries])
+    if os.path.exists(_SKINTEST_PATH):
+        _add_skintest_item()
     for entry in entries:
         show = entry.get("show") or entry
         episode = entry.get("next_episode") or entry.get("episode") or entry
@@ -2803,9 +2940,13 @@ def route_upnext(_params):
         elif item_keys & sub_set:
             lang_prefix = "[COLOR cyan][B][SUB][/B][/COLOR] "
 
+        left_text, later = "", 0
         label = lang_prefix + title_of(show)
         if season is not None and number is not None:
             label += "  \u2013  S%02dE%02d" % (int(season), int(number))
+            left_text, later = _remaining(season_counts.get(str(ids.get("tmdb"))), int(season), int(number))
+            if left_text:
+                label += "  [COLOR orange](%s)[/COLOR]" % left_text
             episode_title = episode.get("title")
             if episode_title:
                 label += " %s" % episode_title
@@ -2844,31 +2985,52 @@ def route_upnext(_params):
         elif ADDON.getSettingBool("play_via_tmdbhelper"):
             target_params, is_folder = {"mode": "awopen", "title": title_of(show)}, True
         meta = get_tmdb_meta("show", ids.get("tmdb"))
+        if meta.get("is_anime") is False and lang_prefix:
+            label = label.replace(lang_prefix, "")
+            lang_prefix = ""
         art = {}
         if meta.get("poster"):
             art["poster"] = art["thumb"] = art["icon"] = meta["poster"]
         if meta.get("fanart"):
             art["fanart"] = meta["fanart"]
+        row = season_counts.get(str(ids.get("tmdb"))) or {}
+        if row.get("logo"):                      # Schriftzug wie in den Listen
+            art["clearlogo"] = art["tvshow.clearlogo"] = row["logo"]
+        # Laufzeit, sonst zeigt "Endet um" nur die aktuelle Uhrzeit
+        minutes = int(row.get("runtime") or (24 if meta.get("is_anime") else 45))
         up_word = "GER DUB" if "DUB" in lang_prefix else "GER SUB" if "SUB" in lang_prefix else ""
         up_aw = _aw_info(ids.get("tmdb")) if ids.get("tmdb") else None
         up_plot = _plot_fallback(meta.get("plot") or "", "show", ids.get("tmdb"))
+        # Titelzeile (laeuft durch): voller Titel. Darunter Sprache + Folgenzaehlung, dann Dub-Stand
+        parts = []                      # Sprache steht farbig im Feld 'AB' des Skins
+        if left_text:
+            parts.append(left_text.replace(", noch", " \u00b7 noch") + (" (+%d sp\u00e4ter)" % later if later else ""))
+        head = [" \u00b7 ".join(parts)] if parts else []
         if up_aw and up_aw.get("dub"):
-            up_plot = "AniWorld Dub: %s\n\n%s" % (_aw_summary(up_aw.get("seasons")), up_plot)
-        if up_word:
-            up_plot = "%s\n%s" % (up_word, up_plot)
+            head.append("AniWorld Dub: %s" % _aw_summary(up_aw.get("seasons")))
         up_resume = _resume_note("episode", ids.get("tmdb"), season, number)
         if up_resume:
             label += "  [COLOR yellow](%s)[/COLOR]" % up_resume
-            up_plot = "%s\n%s" % (up_resume[:1].upper() + up_resume[1:], up_plot)
+            head.append(up_resume[:1].upper() + up_resume[1:])
+        if head:
+            up_plot = "%s\n%s" % ("\n".join(head), up_plot)
+        up_extra = {"duration": minutes * 60}
+        if up_word:
+            up_extra["mpaa"] = "[COLOR %s]%s[/COLOR]" % ("lime" if up_word.endswith("DUB") else "cyan", up_word)
+        if row.get("first"):
+            up_extra["aired"] = up_extra["premiered"] = row["first"]               # 'Erstauffuehrung': Start der Serie
+        if meta.get("rating"):
+            up_extra["rating"] = float(meta["rating"])     # Sterne neben dem NFO-Zeichen
         add_item(
             label, target_params,
             is_folder=is_folder,
             art=art,
             info={
+                **up_extra,
                 "mediatype": "episode",
-                "tvshowtitle": lang_prefix + title_of(show),
+                "tvshowtitle": title_of(show),
                 "tagline": up_word,
-                "title": "%s%s - S%02dE%02d" % (lang_prefix, title_of(show), int(season or 0), int(number or 0)),
+                "title": title_of(show),
                 "season": int(season or 0),
                 "episode": int(number or 0),
                 "plot": up_plot,
@@ -6646,9 +6808,102 @@ def _conflicts():
             add("seasonsub", tid, "In der Season-Liste als SUB, AniWorld hat f\u00fcr diese Staffel aber deutsche Folgen.", title)
     return rows
 
+# ---------- Anime-Filme: deutsche Fassung auf AniWorld ----------
+_MOVIE_DUB_PATH = os.path.join(_PROFILE_DIR, "movie_dub.json")
+_MOVIE_DUB_WORDS = {"dub": "[COLOR lime]AniWorld: deutsch[/COLOR]", "sub": "[COLOR orange]AniWorld: kein Dub[/COLOR]",
+                    "fehlt": "[COLOR red]nicht auf AniWorld gefunden[/COLOR]",
+                    "unklar": "[COLOR gray]AniWorld: Sprache nicht lesbar[/COLOR]"}
+
+def _listed_anime_movies():
+    """[(tmdb, Titel, 'dub'|'sub')] der Anime-Filme auf deinen DUB- und SUB-Listen (aus dem Speicher)."""
+    out = {}
+    for lang, path in (("sub", _SUB_TITLES_PATH), ("dub", _DUB_TITLES_PATH)):
+        for tid, t in _load_json_file(path, {}).items():
+            if isinstance(t, dict) and t.get("type") == "movie":
+                out[tid] = (t.get("title") or "TMDB %s" % tid, lang)
+    prefetch_tmdb([{"ids": {"tmdb": tid}, "type": "movie"} for tid in out])
+    return sorted(((tid, title, lang) for tid, (title, lang) in out.items()
+                   if get_tmdb_meta("movie", tid).get("is_anime")), key=lambda x: x[1].lower())
+
+def _movie_dub_state(tid, title):
+    """Eintrag zu einem Film, oder None wenn AniWorld gerade nicht antwortet (dann nichts merken)."""
+    found = _movie_slug_episode(tid, title)
+    if _aw_blocked() or _ANIWORLD_OFFLINE:
+        return None
+    entry = {"ts": time.time(), "state": "fehlt", "title": title}
+    if found:
+        slug, number, season = found
+        entry.update({"slug": slug, "num": number})
+        try:
+            codes = _episode_codes(slug, season, number, {})
+            entry["state"] = "unklar" if codes is None else "dub" if "dub" in codes else "sub"
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                return None
+        except Exception as error:
+            log("AniWorld-Film '%s': %s" % (title, error))
+            return None
+    return entry
+
+def route_filmdubcheck(params):
+    """Prueft die Anime-Filme deiner DUB-/SUB-Listen (oder einen einzelnen) bei AniWorld."""
+    dlg = xbmcgui.Dialog()
+    if not _aw_enabled():
+        dlg.ok("Anime-Filme", "Bitte erst in den Einstellungen (Anime) die AniWorld-Pr\u00fcfung einschalten.")
+        return
+    one = str(params.get("tmdb") or "")
+    bar = xbmcgui.DialogProgress()
+    bar.create("Anime-Filme pr\u00fcfen", "Lese deine Listen ...")
+    stopped = False
+    try:
+        _get_dub_ids(get_api(), force_refresh=True, include_local=False)
+        cache = _load_json_file(_MOVIE_DUB_PATH, {})
+        films = _listed_anime_movies()
+        if one:
+            todo = [f for f in films if f[0] == one]
+        else:                       # deutsch Bestaetigtes 90 Tage, den Rest nach 7 Tagen erneut
+            todo = [f for f in films if time.time() - float((cache.get(f[0]) or {}).get("ts") or 0)
+                    > (90 if (cache.get(f[0]) or {}).get("state") == "dub" else 7) * 86400]
+        for index, (tid, title, _lang) in enumerate(todo):
+            if bar.iscanceled() or xbmc.Monitor().waitForAbort(1.5):
+                break
+            bar.update(int(100.0 * index / max(1, len(todo))), "%d von %d: %s" % (index + 1, len(todo), title))
+            entry = _movie_dub_state(tid, title)
+            if entry is None:
+                stopped = True
+                break
+            cache[tid] = entry
+            _save_json_file(_MOVIE_DUB_PATH, cache)
+    finally:
+        bar.close()
+    if stopped:
+        dlg.ok("Anime-Filme", "AniWorld antwortet gerade nicht oder bremst. Sp\u00e4ter nochmal starten, "
+                              "dann geht es dort weiter.")
+    xbmc.executebuiltin("Container.Refresh")
+
+def route_filmdub(_params):
+    art = _default_addon_art()
+    cache = _load_json_file(_MOVIE_DUB_PATH, {})
+    films = _listed_anime_movies()
+    add_item("Jetzt pr\u00fcfen (%d Anime-Filme auf deinen Listen)" % len(films), {"mode": "filmdubcheck"}, art=art)
+    order = {"sub": 0, "fehlt": 1, "unklar": 2, None: 3, "dub": 4}
+    for tid, title, lang in sorted(films, key=lambda f: (order.get((cache.get(f[0]) or {}).get("state"), 3),
+                                                         f[2] != "dub", f[1].lower())):
+        e = cache.get(tid) or {}
+        word = _MOVIE_DUB_WORDS.get(e.get("state"), "[COLOR gray]noch nicht gepr\u00fcft[/COLOR]")
+        label = "%s  |  Liste: %s  |  %s" % (title, "DUB" if lang == "dub" else "SUB", word)
+        plot = "Anklicken: diesen Film neu pr\u00fcfen."
+        if e.get("slug"):
+            plot = "Gefunden als %s (Nr. %s). Passt das nicht, ist die Zuordnung falsch.\n\n%s" % (e["slug"], e.get("num"), plot)
+        meta = get_tmdb_meta("movie", tid)
+        item_art = dict(art, poster=meta["poster"], thumb=meta["poster"]) if meta.get("poster") else art
+        add_item(label, {"mode": "filmdubcheck", "tmdb": tid}, art=item_art, info={"title": label, "plot": plot})
+    finish_dir(content="files", sort=False)
+
 def route_conflicts(_params):
     art = _default_addon_art()
     rows = _conflicts()
+    add_item("Anime-Filme: deutsche Fassung auf AniWorld", {"mode": "filmdub"}, art=art, is_folder=True)
     if not _aw_enabled():
         add_item("[COLOR gray]AniWorld-Pr\u00fcfung ist aus - nur deine Listen werden verglichen[/COLOR]", {"mode": "noop"}, art=art)
     try:
@@ -6715,6 +6970,7 @@ def _recheck_aniworld(tid, title):
         ep_cache = _load_eplang()
         gone = [k for k, v in ep_cache.items() if k.startswith(slug + "|") and "dub" not in (v.get("c") or [])]
         store.delete_json(_EPLANG_PATH, gone)
+        _forget_aw_state([slug])                    # auch die Folgenliste frisch holen
     if entry:
         entry["next"], entry["nm"] = 0, 1
         if not entry.get("total"):
@@ -7156,6 +7412,16 @@ def _news_can_wait(e, feed, now):
                 and e.get("total") and now - float(e.get("ts") or 0) < 30 * 86400
                 and all(len(v) <= 2 or v[2] for v in (e.get("seasons") or {}).values()))
 
+def _forget_aw_state(slugs, episodes=()):
+    """Gemerkten Stand verwerfen: Folgenliste der Serien und 'noch kein Dub' zu einzelnen Folgen."""
+    if slugs:
+        store.delete_json(_counts_file(), list(slugs))
+    keys = ["%s|%d|%d" % (slug, s, e) for slug, s, e in episodes]
+    cache = _load_eplang()
+    gone = [k for k in keys if k in cache and "dub" not in (cache[k].get("c") or [])]
+    if gone:
+        store.delete_json(_EPLANG_PATH, gone)
+
 def _news_dub_checks(todo, rows, smap, own, previous, data_ts, limit=15):
     """Nur die Serien neu pruefen, bei denen gerade deutsche Folgen dazugekommen sind. Alle anderen
     duerfen warten, solange die Uebersicht lueckenlos gelesen wurde (spaetestens nach 30 Tagen wieder)."""
@@ -7180,6 +7446,10 @@ def _news_dub_checks(todo, rows, smap, own, previous, data_ts, limit=15):
             e["next"] = 0
         else:
             cache[tid] = {"v": 3, "nm": 2, "ts": 0, "next": 0, "dub": 0, "total": 0, "slug": r["slug"], "hist": []}
+    # AniWorld meldet die Folge als deutsch: ein aelteres "kein Dub" im Speicher darf nicht gewinnen
+    fresh = [r for r in todo if r["lang"] == "dub" and smap.get(r["slug"]) in hits]
+    _forget_aw_state({r["slug"] for r in fresh},
+                     [(r["slug"], int(r["s"]), int(r["e"])) for r in fresh])
     budget = {"left": limit}
     done = 0
     for tid, r in hits.items():
@@ -8048,6 +8318,8 @@ def route_tools(_params):
     add_item("Status (Abgleiche, Zahlen, letzte Fehler)", {"mode": "status"}, art=art)
     add_item("Einrichtung pr\u00fcfen", {"mode": "setupcheck"}, art=art)
     add_item("Sicherung (nur Add-on-Daten, selten n\u00f6tig)", {"mode": "backupmenu"}, art=art, is_folder=True)
+    add_item("Skin-Test (was zeigt der Skin wo?) ein/aus", {"mode": "skintest"}, art=_default_addon_art())
+    add_item("Anime-Filme: deutsche Fassung auf AniWorld", {"mode": "filmdub"}, art=_default_addon_art(), is_folder=True)
     finish_dir(content="files", sort=False)
 
 def route_backup_menu(_params):
@@ -8079,6 +8351,9 @@ ROUTES = {
     "awnews": route_awnews,
     "awneu": route_awneu,
     "awextras": route_awextras,
+    "skintest": route_skintest,
+    "filmdub": route_filmdub,
+    "filmdubcheck": route_filmdubcheck,
     "awopen": route_awopen,
     "awlistadd": route_awlistadd,
     "awnewsload": route_awnewsload,
@@ -8180,7 +8455,7 @@ def route_index(_params):
     finish_dir(content="files", sort=False)
 
 # Routen ohne Verzeichnis: sie starten etwas oder aendern Daten.
-ACTION_ROUTES = {"awrecheck", "awhide", "awassign", "ctxmore", "qadd", "qstart", "qitem", "qclear", "status", "backup", "restore", "waitadd", "waitdel", "recap", "play", "playfrom", "playprev", "setslug", "setlang", "sync", "syncshow", "mark", "adddub", "searchadd", "localdel", "localfix", "refreshseason", "kodiexport", "genresort", "awfull", "awlistadd", "awnewsload", "awmissing", "snapshot", "qrkey", "season2refract", "confirmdub", "nodub", "notdub", "resetauto", "listdubno", "listdubpush", "why", "noop", "markundo", "resumedrop", "conflictfix", "setupcheck"}
+ACTION_ROUTES = {"filmdubcheck", "skintest", "awrecheck", "awhide", "awassign", "ctxmore", "qadd", "qstart", "qitem", "qclear", "status", "backup", "restore", "waitadd", "waitdel", "recap", "play", "playfrom", "playprev", "setslug", "setlang", "sync", "syncshow", "mark", "adddub", "searchadd", "localdel", "localfix", "refreshseason", "kodiexport", "genresort", "awfull", "awlistadd", "awnewsload", "awmissing", "snapshot", "qrkey", "season2refract", "confirmdub", "nodub", "notdub", "resetauto", "listdubno", "listdubpush", "why", "noop", "markundo", "resumedrop", "conflictfix", "setupcheck"}
 
 def _close_handle(is_action, ok=True):
     """Schliesst das Plugin-Handle, damit Kodi weder haengt noch einen Fehler zeigt.
